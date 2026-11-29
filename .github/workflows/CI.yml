@@ -28,6 +28,14 @@ jobs:
           - macos-latest
         arch:
           - x64
+        # Julia 1.9.4's libopenlibm requires an executable stack on Linux.
+        exclude:
+          - version: '1.9'
+            os: ubuntu-latest
+        include:
+          - version: '1.9'
+            os: ubuntu-24.04
+            arch: x64
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
