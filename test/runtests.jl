@@ -10,6 +10,7 @@ using Test
 end
 
 @testset "Constructs.jl" begin
+    include("conditional_layouts.jl")
     @testset "context" begin
         @test PropertyPath() == PropertyPath([])
         @test repr(PropertyPath()) == "(this)"
