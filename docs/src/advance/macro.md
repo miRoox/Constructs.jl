@@ -49,6 +49,80 @@ An ordinary stored length field is not recomputed on serialization. In this
 example the payload must have the shape specified by `count`, otherwise
 `SizedArray` raises `DimensionMismatch`.
 
+## Conditional layouts
+
+Use `if` after `::` to choose the layout of one field. Each branch can return a
+type or a construct. The field's Julia type is the union of their value types.
+For example, these two layouts both store a `UInt16` and use different byte orders.
+
+```jldoctest
+julia> @construct struct TaggedWord
+           tag::Int8
+           value::if this.tag > 0
+               UInt16be
+           else
+               UInt16le
+           end
+       end
+
+julia> fieldtype(TaggedWord, :value) == UInt16
+true
+
+julia> serialize(TaggedWord(1, 0x1234)) == b"\x01\x12\x34"
+true
+
+julia> deserialize(TaggedWord, b"\x00\x34\x12").value === 0x1234
+true
+```
+
+Writing checks the value against the selected layout before writing that field.
+For example, if the alternatives are `Int` and `UInt`, supplying `UInt(3)` when
+the tag selects `Int` raises a [`ValidationError`](@ref). Earlier fields have
+already been written to the stream.
+
+Use `if` between fields to select a group. Each branch reads or writes its
+fields in declaration order. A field absent from the selected branch consumes
+zero bytes and becomes `nothing` in `this` for subsequent fields. During
+serialization this happens in the temporary container, so the caller's object
+keeps its original values.
+
+```jldoctest
+julia> @construct struct TaggedFields
+           tag::Int8
+           if this.tag > 0
+               word::UInt16be
+           else
+               byte::UInt8
+           end
+       end
+
+julia> fieldtypes(TaggedFields) == (Int8, Union{Nothing,UInt16}, Union{Nothing,UInt8})
+true
+
+julia> serialize(TaggedFields(1, 0x1234, 0xff)) == b"\x01\x12\x34"
+true
+
+julia> decoded = deserialize(TaggedFields, b"\x00\xff");
+
+julia> decoded.word === nothing && decoded.byte === 0xff
+true
+
+julia> estimatesize(TaggedFields) == RangedSize(2, 3)
+true
+```
+
+Both forms support `elseif`, nesting and an omitted `else`. For example,
+`value::if this.tag > 0; UInt16be; end` creates a `Union{Nothing,UInt16}` field.
+A false condition skips the value even when the caller supplies one. The record
+constructor still takes an argument for that field.
+
+Mutually exclusive declarations with the same name share one field, positioned
+at its first appearance in the record. Its type includes `Nothing` if any path
+omits it. Each branch retains its own wire order. Size estimation sums the
+fields within each branch and takes the union of those estimates, counting an
+omitted branch as zero bytes.
+
+
 ## Hidden fields and derived lengths
 
 There are three field forms:

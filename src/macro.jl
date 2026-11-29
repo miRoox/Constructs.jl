@@ -63,53 +63,163 @@ deducetype(f::Function, ts...) = Union{Base.return_types(f, Tuple{ts...})...}
 constructtype2(::Type{<:Construct{T}}) where {T} = T
 constructtype2(::Type{<:Type{T}}) where {T} = T
 
-mutable struct FieldInfo
-    name::Symbol # name or generated name
-    rawtype::Any # raw expression in the right side type declarations expression
-    line::Union{LineNumberNode, Missing}
+# One stored slot per name, and a separate executable layout in wire order.
+mutable struct FieldSlot
+    name::Symbol
+    line::LineNumberNode
     hidden::Bool
-    tfunc::Function
-    constype::Type
     type::Type
-    cons::Any # Expr/Construct
-end
-
-gentfunc(m::Module, rawtype::Any, line::Union{LineNumberNode, Missing})=Core.eval(m, Expr(:(->),
-  this,
-  Expr(:block, skipmissing([line])..., rawtype)
-))
-
-function FieldInfo(m::Module, name::Symbol, rawtype, line::Union{LineNumberNode, Missing}; hidden::Bool = false)
-    erawtype = macroexpand(m, rawtype)
-    FieldInfo(
-        name,
-        erawtype,
-        line,
-        hidden,
-        gentfunc(m, erawtype, line),
-        Any,
-        Any, # type deduction should start from the top type (Any)
-        erawtype
-    )
 end
 
 struct OtherStructInfo
     expr::Any
-    line::Union{LineNumberNode, Missing}
+    line::LineNumberNode
+end
+
+abstract type LayoutNode end
+
+mutable struct FieldLayout <: LayoutNode
+    name::Symbol
+    cons::Any
+    # Bindings from enclosing RHS blocks, needed when analyzing a leaf in isolation.
+    prefix::Vector{Any}
+    hidden::Bool
+    line::LineNumberNode
+end
+
+analysisexpr(field::FieldLayout) = Expr(:block, field.prefix..., field.cons)
+
+struct LayoutBlock
+    nodes::Vector{LayoutNode}
+    names::Set{Symbol}
+end
+LayoutBlock() = LayoutBlock(LayoutNode[], Set{Symbol}())
+
+struct ConditionalLayout <: LayoutNode
+    condition::Any
+    yes::LayoutBlock
+    no::LayoutBlock
+end
+
+layoutnames(field::FieldLayout) = (field.name,)
+layoutnames(branch::ConditionalLayout) = union(branch.yes.names, branch.no.names)
+
+function addlayout!(block, node)
+    for name in layoutnames(node)
+        name in block.names && error("duplicate field on the same layout path: $name")
+        push!(block.names, name)
+    end
+    push!(block.nodes, node)
+    block
+end
+
+isconditional(ex) = ex isa Expr && ex.head in (:if, :elseif)
+
+function parseconditional(parsearm, m, ex, setup=())
+    condition = Expr(:block, setup..., macroexpand(m, ex.args[1]))
+    yes = parsearm(ex.args[2])
+    no = length(ex.args) == 3 ? parsearm(ex.args[3]) : LayoutBlock()
+    ConditionalLayout(condition, yes, no)
+end
+
+function parsefield(m, name, raw, hidden, line, prefix=Any[])
+    # An arm may bind local values before returning a nested conditional.
+    setup = Any[]
+    if Meta.isexpr(raw, :block) && !isempty(raw.args) && isconditional(last(raw.args))
+        append!(setup, (macroexpand(m, stmt) for stmt in raw.args[1:end-1]))
+        raw = last(raw.args)
+    end
+    if isconditional(raw)
+        return parseconditional(m, raw, setup) do arm
+            field = parsefield(m, name, arm, hidden, line, vcat(prefix, setup))
+            addlayout!(LayoutBlock(), field)
+        end
+    end
+    FieldLayout(name, macroexpand(m, raw), prefix, hidden, line)
+end
+
+function parselayout(m, body, line, declarations, slots; inbranch=false)
+    block = LayoutBlock()
+    for node in (Meta.isexpr(body, :block) ? body.args : (body,))
+        if node isa LineNumberNode
+            line = node
+        elseif isconditional(node)
+            branch = parseconditional(m, node) do arm
+                parselayout(m, arm, line, declarations, slots; inbranch=true)
+            end
+            addlayout!(block, branch)
+        elseif Meta.isexpr(node, :(::))
+            anonymous = length(node.args) == 1
+            lhs = anonymous ? gensym("(anonymous)") : first(node.args)
+            hidden = anonymous || Meta.isexpr(lhs, :vect, 1)
+            name = Meta.isexpr(lhs, :vect, 1) ? only(lhs.args) : lhs
+            name isa Symbol || error("invalid syntax: invalid field $lhs.")
+            slot = get!(slots, name) do
+                field = FieldSlot(name, line, hidden, Any)
+                push!(declarations, field)
+                field
+            end
+            slot.hidden &= hidden
+            addlayout!(block, parsefield(m, name, last(node.args), hidden, line))
+        elseif node isa Symbol
+            error("invalid syntax: please specify a type/construct for $node.")
+        elseif inbranch
+            error("expected a field declaration or conditional layout, got $node")
+        else
+            push!(declarations, OtherStructInfo(node, line))
+        end
+    end
+    block
+end
+
+function inferlayout!(m, block, names, types; conditional=false)
+    for node in block.nodes
+        if node isa ConditionalLayout
+            # Each arm sees the types already known on its own execution path.
+            armtypes = map((node.yes, node.no)) do arm
+                state = copy(types)
+                for name in setdiff(layoutnames(node), arm.names)
+                    state[name] = Nothing
+                end
+                inferlayout!(m, arm, names, state; conditional=true)
+            end
+            for name in layoutnames(node)
+                types[name] = Union{armtypes[1][name], armtypes[2][name]}
+            end
+        else
+            thistype = NamedTuple{names, Tuple{(types[name] for name in names)...}}
+            func = Core.eval(m, Expr(:->, this, Expr(:block, node.line, analysisexpr(node))))
+            inferred = deducetype(func, thistype)
+            inferred === Union{} && error("Cannot deduce type for $(node.cons).")
+            hasmethod(constructtype2, Tuple{Type{inferred}}) ||
+                error("$(node.cons) is neither a construct nor a type.")
+            T = types[node.name] = constructtype2(inferred)
+            if !conditional && T isa inferred
+                node.cons = Construct(T)
+            end
+        end
+    end
+    types
 end
 
 function construct_impl(m::Module, source::LineNumberNode, constructname::Symbol, structdef::Expr)
     if structdef.head == :struct
-        infos = dumpstructinfo(m, structdef)
-        fields = filter(info -> info isa FieldInfo, infos)
-        deducefieldtypes!(fields)
+        infos = Union{FieldSlot, OtherStructInfo}[]
+        slots = Dict{Symbol, FieldSlot}()
+        layout = parselayout(m, structdef.args[3], source, infos, slots)
+        fields = FieldSlot[info for info in infos if info isa FieldSlot]
+        names = Tuple(field.name for field in fields)
+        types = inferlayout!(m, layout, names, Dict{Symbol, Type}(name => Any for name in names))
+        for field in fields
+            field.type = types[field.name]
+        end
         structname = getdefname(structdef)
         # Helper: wrap a definition in Expr(:toplevel, ...) so that struct/method
         # definitions don't introduce implicit local bindings in the caller's
         # local scope (Julia >= 1.12 enforces stricter local-binding rules).
         # The user-visible struct definition is kept at the original position
         # so that names like `Bitmap` remain available in the surrounding scope.
-        astoplevel(def) = Expr(:toplevel, source, def)
+        astoplevel(def) = VERSION >= v"1.12-" ? Expr(:toplevel, source, def) : def
         defs = Vector()
         push!(defs, Expr(:macrocall,
             GlobalRef(Core, Symbol("@__doc__")),
@@ -118,9 +228,9 @@ function construct_impl(m::Module, source::LineNumberNode, constructname::Symbol
         ))
         append!(defs, map(astoplevel, generateconstructdef(constructname, structname)))
         append!(defs, map(astoplevel, generatecontainerdef(structname, fields)))
-        push!(defs, astoplevel(generateserializemethod(constructname, structname, fields)))
-        push!(defs, astoplevel(generatedeserializemethod(constructname, structname, fields)))
-        push!(defs, astoplevel(generateestimatesizemethod(constructname, structname, fields)))
+        push!(defs, astoplevel(generateserializemethod(constructname, structname, layout)))
+        push!(defs, astoplevel(generatedeserializemethod(constructname, structname, fields, layout)))
+        push!(defs, astoplevel(generateestimatesizemethod(constructname, structname, layout)))
         expr = Expr(:block)
         for def in defs
             push!(expr.args, source)
@@ -132,86 +242,14 @@ function construct_impl(m::Module, source::LineNumberNode, constructname::Symbol
     end
 end
 
-function dumpstructinfo(m::Module, structdef::Expr)
-    @assert structdef.head == :struct
-    stnodes = structdef.args[3].args
-    infos = Vector{Union{FieldInfo, OtherStructInfo}}()
-    sizehint!(infos, length(stnodes))
-    for i in eachindex(stnodes)
-        node = stnodes[i]
-        if node isa LineNumberNode
-            continue
-        else
-            line = stnodes[i-1] isa LineNumberNode ? stnodes[i-1] : missing
-            if node isa Symbol
-                error("invalid syntax: please specify a type/construct for $(node).")
-            elseif node isa Expr && node.head == :(::)
-                rawtype = node.args[end]
-                if length(node.args) == 2
-                    name = node.args[1]
-                    if name isa Symbol # x::Int
-                        push!(infos, FieldInfo(m, name, rawtype, line))
-                    elseif name isa Expr && name.head == :vect  # [x]::Int
-                        push!(infos, FieldInfo(m, only(name.args), rawtype, line; hidden=true))
-                    else
-                        error("invalid syntax: invalid field $(name).")
-                    end
-                elseif length(node.args) == 1 # ::Padded(4)
-                    push!(infos, FieldInfo(m, gensym("(anonymous)"), rawtype, line; hidden=true))
-                else
-                    push!(infos, OtherStructInfo(node, line))
-                end
-            else
-                push!(infos, OtherStructInfo(node, line))
-            end
-        end
-    end
-    infos
-end
-
-function deducefieldtypes!(fields::Vector{>:FieldInfo})
-    for field in fields
-        thistype = NamedTuple{tuple(map(field -> field.name, fields)...), Tuple{map(field -> field.type, fields)...}}
-        fieldconstype = deducetype(field.tfunc, thistype)
-        if fieldconstype !== Union{}
-            field.constype = fieldconstype
-            if hasmethod(constructtype2, Tuple{Type{field.constype}})
-                field.type = constructtype2(field.constype)
-                if field.type isa field.constype
-                    field.cons = Construct(field.type)
-                end
-            else
-                error("$(field.rawtype) is neither a constructor nor a type.")
-            end
-        else
-            error("Cannot deduce type for $(field.rawtype).")
-        end
-    end
-    fields
-end
-
-function replacestructdef(structdef::Expr, infos::Vector{Union{FieldInfo, OtherStructInfo}})
-    @assert structdef.head == :struct
-    bodyexpr = Expr(:block)
-    sizehint!(bodyexpr.args, length(structdef.args[3].args))
+function replacestructdef(structdef, infos)
+    body = Expr(:block)
     for info in infos
-        if info isa FieldInfo
-            if info.hidden # omit hidden field
-                continue
-            else
-                if !ismissing(info.line)
-                    push!(bodyexpr.args, info.line)
-                end
-                push!(bodyexpr.args, Expr(:(::), info.name, info.type))
-            end
-        else
-            if !ismissing(info.line)
-                push!(bodyexpr.args, info.line)
-            end
-            push!(bodyexpr.args, info.expr)
-        end
+        info isa FieldSlot && info.hidden && continue
+        declaration = info isa FieldSlot ? Expr(:(::), info.name, info.type) : info.expr
+        push!(body.args, info.line, declaration)
     end
-    Expr(:struct, structdef.args[1], esc(structdef.args[2]), bodyexpr)
+    Expr(:struct, structdef.args[1], esc(structdef.args[2]), body)
 end
 
 function generateconstructdef(constructname::Symbol, structname::Symbol)
@@ -233,14 +271,12 @@ function generateconstructdef(constructname::Symbol, structname::Symbol)
     )
 end
 
-function generatecontainerdef(structname::Symbol, fields::Vector{>:FieldInfo})
+function generatecontainerdef(structname::Symbol, fields::Vector{FieldSlot})
     containername = gensym("ShadowContainer")
     bodyexpr = Expr(:block)
     sizehint!(bodyexpr.args, 2 * length(fields))
     for field in fields
-        if !ismissing(field.line)
-            push!(bodyexpr.args, field.line)
-        end
+        push!(bodyexpr.args, field.line)
         push!(bodyexpr.args, Expr(:(::), field.name, Union{field.type, UndefProperty{field.type}}))
     end
     tuple(
@@ -263,216 +299,98 @@ function generatecontainerdef(structname::Symbol, fields::Vector{>:FieldInfo})
     )
 end
 
-function generateserializemethod(constructname::Symbol, structname::Symbol, fields::Vector{>:FieldInfo})
-    @sym s val contextkw result
-    sercalls = Vector{Any}()
-    sizehint!(sercalls, 2 * length(fields))
-    for field in fields
-        if !ismissing(field.line)
-            push!(sercalls, field.line)
-        end
-        fieldcons = escape_excludes(field.cons, [this])
-        fielddata = Expr(:(.),
-            this,
-            QuoteNode(field.name)
-        )
-        if field.hidden
-            fielddata = Expr(:block,
-                Expr(:call,
-                    GlobalRef(Constructs, :setcontainerproperty!),
-                    this,
-                    QuoteNode(field.name),
-                    Expr(:call,
-                        GlobalRef(Constructs, :default),
-                        Expr(:parameters,
-                            Expr(:(...),
-                                Expr(:call,
-                                    GlobalRef(Constructs, :with_property),
-                                    contextkw,
-                                    QuoteNode(field.name)
-                                )
-                            )
-                        ),
-                        fieldcons,
-                    )
-                ),
-                fielddata
-            )
-        end
-        sercall = Expr(:(+=),
-            result,
-            Expr(:call, 
-                GlobalRef(Constructs, :serialize),
-                Expr(:parameters,
-                    Expr(:(...),
-                        Expr(:call,
-                            GlobalRef(Constructs, :with_property),
-                            contextkw,
-                            QuoteNode(field.name)
-                        )
-                    )
-                ),
-                fieldcons,
-                s,
-                fielddata
-            )
-        )
-        push!(sercalls, sercall)
-    end
-
-    Expr(:function,
-        Expr(:call,
-            GlobalRef(Constructs, :serialize),
-            Expr(:parameters,
-                Expr(:(...), contextkw)
-            ),
-            Expr(:(::), esc(constructname)),
-            Expr(:(::), s, IO),
-            Expr(:(::), val, esc(structname))
-        ),
-        Expr(:block,
-            Expr(:(=),
-                this,
-                Expr(:call,
-                    GlobalRef(Constructs, :Container),
-                    val
-                )
-            ),
-            Expr(:(=), result, 0),
-            sercalls...,
-            result
-        )
-    )
+function checkfieldtype(layout, value, context)
+    T = constructtype(layout)
+    value isa T || throw(ValidationError("$(context[pathkw]) expects $T, got $(typeof(value))"))
 end
 
-function generatedeserializemethod(constructname::Symbol, structname::Symbol, fields::Vector{>:FieldInfo})
-    @sym s contextkw
-    desercalls = Vector{Any}()
-    sizehint!(desercalls, 2 * length(fields))
-    for field in fields
-        if !ismissing(field.line)
-            push!(desercalls, field.line)
-        end
-        desercall = Expr(:call,
-            GlobalRef(Constructs, :setcontainerproperty!),
-            this,
-            QuoteNode(field.name),
-            Expr(:call,
-                GlobalRef(Constructs, :deserialize),
-                Expr(:parameters,
-                    Expr(:(...),
-                        Expr(:call,
-                            GlobalRef(Constructs, :with_property),
-                            contextkw,
-                            QuoteNode(field.name)
-                        )
-                    )
-                ),
-                escape_excludes(field.cons, [this]),
-                s,
-            )
-        )
-        push!(desercalls, desercall)
+# Emit each selected layout once so a hidden field uses the same construct for
+# its default and its write. Ordinary fields retain their usual conversion rules.
+function fieldio(field, operation, conditional)
+    name = QuoteNode(field.name)
+    layout = escape_excludes(field.cons, [this])
+    context = :(with_property(contextkw, $name))
+    if operation == :deserialize
+        return :(setcontainerproperty!(this, $name, deserialize($layout, s; $context...)))
     end
-    thisfields = map(filter(field -> !field.hidden, fields)) do field
-        Expr(:(.),
-            this,
-            QuoteNode(field.name)
-        )
+    field.hidden && (layout = :(Construct($layout)))
+    body = quote
+        cons = $layout
+        kw = $context
     end
-
-    Expr(:function,
-        Expr(:call,
-            GlobalRef(Constructs, :deserialize),
-            Expr(:parameters,
-                Expr(:(...), contextkw)
-            ),
-            Expr(:(::), esc(constructname)),
-            Expr(:(::), s, IO)
-        ),
-        Expr(:block,
-            Expr(:(=),
-                this,
-                Expr(:call,
-                    Expr(:curly,
-                        GlobalRef(Constructs, :Container),
-                        esc(structname)
-                    ),
-                )
-            ),
-            desercalls...,
-            Expr(:call,
-                esc(structname),
-                thisfields...
-            )
-        )
-    )
+    if field.hidden
+        push!(body.args, :(setcontainerproperty!(this, $name, default(cons; kw...))))
+    end
+    value = :(getproperty(this, $name))
+    conditional && push!(body.args, :(checkfieldtype(cons, $value, kw)))
+    push!(body.args, :(result += serialize(cons, s, $value; kw...)))
+    body
 end
 
-function generateestimatesizemethod(constructname::Symbol, structname::Symbol, fields::Vector{>:FieldInfo})
-    @sym contextkw result ex
-    szcalls = Vector{Any}()
-    sizehint!(szcalls, 2 * length(fields))
-    for field in fields
-        if !ismissing(field.line)
-            push!(szcalls, field.line)
+function layoutio(block, operation; conditional=false)
+    body = Expr(:block)
+    for node in block.nodes
+        if node isa ConditionalLayout
+            arms = map((node.yes, node.no)) do arm
+                clear = [:(setcontainerproperty!(this, $(QuoteNode(name)), nothing))
+                         for name in setdiff(layoutnames(node), arm.names)]
+                Expr(:block, clear..., layoutio(arm, operation; conditional=true))
+            end
+            push!(body.args, Expr(:if, escape_excludes(node.condition, [this]), arms...))
+        else
+            push!(body.args, node.line, fieldio(node, operation, conditional))
         end
-        szcall = Expr(:call, 
-            GlobalRef(Constructs, :estimatesize),
-            Expr(:parameters,
-                Expr(:(...),
-                    Expr(:call,
-                        GlobalRef(Constructs, :with_property),
-                        contextkw,
-                        QuoteNode(field.name)
-                    )
-                )
-            ),
-            escape_excludes(field.cons, [this])
-        )
-        # if the construct can't accept UndefProperty{T}() while the code has it,
-        # the size is just UnboundedSize(0) (like any other unknown sized construct)
-        szcall = Expr(:try,
-            Expr(:block, szcall),
-            ex,
-            Expr(:block,
-                Expr(:if,
-                    Expr(:call, GlobalRef(Core, :isa), ex, GlobalRef(Core, :MethodError)),
-                    UnboundedSize(0),
-                    Expr(:call, GlobalRef(Base, :rethrow))
-                )
-            )
-        )
-        szcall = Expr(:(+=),
-            result,
-            szcall
-        )
-        push!(szcalls, szcall)
     end
+    body
+end
 
-    Expr(:function,
-        Expr(:call,
-            GlobalRef(Constructs, :estimatesize),
-            Expr(:parameters,
-                Expr(:(...), contextkw)
-            ),
-            Expr(:(::), esc(constructname))
-        ),
-        Expr(:block,
-            Expr(:(=),
-                this,
-                Expr(:call,
-                    Expr(:curly,
-                        GlobalRef(Constructs, :Container),
-                        esc(structname)
-                    ),
-                )
-            ),
-            Expr(:(=), result, ConstructSize(0)),
-            szcalls...,
-            result
-        )
-    )
+function generateserializemethod(constructname, structname, layout)
+    :(function $(GlobalRef(Constructs, :serialize))(::$(esc(constructname)), s::IO,
+                                                    val::$(esc(structname)); contextkw...)
+        this = Container(val)
+        result = 0
+        $(layoutio(layout, :serialize))
+        result
+    end)
+end
+
+function generatedeserializemethod(constructname, structname, fields, layout)
+    values = [:(getproperty(this, $(QuoteNode(f.name)))) for f in fields if !f.hidden]
+    :(function $(GlobalRef(Constructs, :deserialize))(::$(esc(constructname)), s::IO; contextkw...)
+        this = Container{$(esc(structname))}()
+        $(layoutio(layout, :deserialize))
+        $(esc(structname))($(values...))
+    end)
+end
+
+function sizeexpression(block)
+    # Use local subtotals for whole arms so fields within an arm stay correlated.
+    total = gensym(:size)
+    body = Expr(:block, :($total = ConstructSize(0)))
+    for node in block.nodes
+        if node isa ConditionalLayout
+            estimate = :(union($(sizeexpression(node.yes)), $(sizeexpression(node.no))))
+        else
+            push!(body.args, node.line)
+            layout = escape_excludes(analysisexpr(node), [this])
+            estimate = :(try
+                estimatesize($layout; with_property(contextkw, $(QuoteNode(node.name)))...)
+            catch ex
+                ex isa MethodError || rethrow()
+                UnboundedSize(0)
+            end)
+        end
+        push!(body.args, :($total += $estimate))
+    end
+    push!(body.args, total)
+    body
+end
+
+function generateestimatesizemethod(constructname, structname, layout)
+    :(function $(GlobalRef(Constructs, :estimatesize))(::$(esc(constructname)); contextkw...)
+        this = Container{$(esc(structname))}()
+        $(sizeexpression(layout))
+    end)
 end
 
 function escape_excludes(expr::Expr, excludes::Vector{Symbol})
