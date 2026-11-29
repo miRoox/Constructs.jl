@@ -51,8 +51,10 @@ example the payload must have the shape specified by `count`, otherwise
 
 ## Conditional layouts
 
-Use `if` after `::` to choose the layout of one field. Each branch can return a
-type or a construct. The field's Julia type is the union of their value types.
+Use `if` after `::` to choose the layout of one field. Reading and writing
+evaluate each condition once when it is reached and use the selected branch.
+Each branch can return a type or a construct. The field's Julia type is the
+union of their value types.
 For example, these two layouts both store a `UInt16` and use different byte orders.
 
 ```jldoctest
@@ -118,13 +120,13 @@ constructor still takes an argument for that field.
 
 Mutually exclusive declarations with the same name share one field, positioned
 at its first appearance in the record. Its type includes `Nothing` if any path
-omits it. Each branch retains its own wire order. Size estimation sums the
+omits it. Declaring the same name twice on one path raises an error during macro
+expansion. Each branch retains its own wire order. Size estimation sums the
 fields within each branch and takes the union of those estimates, counting an
 omitted branch as zero bytes. A field layout can explicitly reject a tag with
 `throw(ValidationError("unsupported tag"))`. Reading or writing that tag raises
 the error. Only returning alternatives contribute to the field's value type
 and the size estimate.
-
 
 ## Hidden fields and derived lengths
 

@@ -5,6 +5,10 @@ DocTestSetup = :(using Constructs)
 
 # Conditional Constructs
 
+When an earlier tag or presence flag determines what comes next, use `if` in
+an `@construct` record to select a field layout or a group of fields.
+See [Conditional layouts](@ref).
+
 [`Try`](@ref) chooses among alternative layouts and [`Optional`](@ref) supplies
 a fallback when a layout cannot be read. Neither writes a discriminator or a
 presence flag automatically. Both restore the input position before recovering
