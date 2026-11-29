@@ -222,3 +222,83 @@ end
     estimatesize(HiddenVariants)
     @test condition_calls[] == 0
 end
+
+struct BrokenSize <: Construct{UInt8} end
+Constructs.estimatesize(::BrokenSize; contextkw...) = length(0x01, 0x02)
+
+@testset "estimates with unknown layout inputs" begin
+    @construct struct OptionalPadding
+        tag::UInt8
+        if this.tag == 0x01
+            x::UInt8
+        end
+        ::Padded(isnothing(this.x) ? 8 : 1)
+    end
+    bound = estimatesize(OptionalPadding)
+    for (record, nbytes) in ((OptionalPadding(0, nothing), 9), (OptionalPadding(1, 0x02), 3))
+        @test length(serialize(record)) == nbytes
+        @test nbytes in bound
+    end
+
+    @construct struct GuardedConstant
+        tag::UInt8
+        value::if this.tag === 0x01
+            Const(this.tag::UInt8)
+        else
+            Const(0x00)
+        end
+    end
+    for tag in (0x00, 0x01)
+        record = GuardedConstant(tag, tag)
+        @test serialize(record) == [tag, tag]
+        @test deserialize(GuardedConstant, [tag, tag]) === record
+    end
+    @test 2 in estimatesize(GuardedConstant)
+
+    @construct struct BrokenSizeArm
+        tag::UInt8
+        value::if this.tag == 0x01
+            BrokenSize()
+        else
+            UInt8
+        end
+    end
+    @test_throws MethodError estimatesize(BrokenSizeArm)
+end
+
+@testset "explicitly rejected field layout" begin
+    @construct struct RejectTag
+        tag::UInt8
+        value::if this.tag == 0x01
+            Const(0x01)
+        else
+            throw(ValidationError("unsupported tag"))
+        end
+    end
+    @test fieldtype(RejectTag, :value) === UInt8
+    @test estimatesize(RejectTag) == ExactSize(2)
+    @test serialize(RejectTag(1, 1)) == [0x01, 0x01]
+    @test deserialize(RejectTag, [0x01, 0x01]) === RejectTag(1, 1)
+    io = IOBuffer()
+    @test_throws ValidationError serialize(io, RejectTag(2, 1))
+    @test take!(io) == [0x02]
+    io = IOBuffer([0x02, 0x01])
+    @test_throws ValidationError deserialize(RejectTag, io)
+    @test position(io) == 1
+
+    @construct struct RejectGroup
+        tag::UInt8
+        if this.tag == 0x00
+            ::Padded(4)
+            value::error("unsupported tag")
+            ::Padded(8)
+        else
+            value::UInt16be
+        end
+    end
+    @test fieldtype(RejectGroup, :value) === UInt16
+    @test estimatesize(RejectGroup) == ExactSize(3)
+    io = IOBuffer()
+    @test_throws "unsupported tag" serialize(io, RejectGroup(0, 0x1234))
+    @test position(io) == 5
+end

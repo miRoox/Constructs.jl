@@ -89,11 +89,12 @@ end
 
 analysisexpr(field::FieldLayout) = Expr(:block, field.prefix..., field.cons)
 
-struct LayoutBlock
+mutable struct LayoutBlock
     nodes::Vector{LayoutNode}
     names::Set{Symbol}
+    canreturn::Bool
 end
-LayoutBlock() = LayoutBlock(LayoutNode[], Set{Symbol}())
+LayoutBlock() = LayoutBlock(LayoutNode[], Set{Symbol}(), true)
 
 struct ConditionalLayout <: LayoutNode
     condition::Any
@@ -174,7 +175,12 @@ end
 
 function inferlayout!(m, block, names, types; conditional=false)
     for node in block.nodes
-        if node isa ConditionalLayout
+        if !block.canreturn
+            # Declarations after a rejecting expression never supply a value.
+            for name in layoutnames(node)
+                types[name] = Union{}
+            end
+        elseif node isa ConditionalLayout
             # Each arm sees the types already known on its own execution path.
             armtypes = map((node.yes, node.no)) do arm
                 state = copy(types)
@@ -186,11 +192,17 @@ function inferlayout!(m, block, names, types; conditional=false)
             for name in layoutnames(node)
                 types[name] = Union{armtypes[1][name], armtypes[2][name]}
             end
+            block.canreturn = node.yes.canreturn || node.no.canreturn
         else
             thistype = NamedTuple{names, Tuple{(types[name] for name in names)...}}
             func = Core.eval(m, Expr(:->, this, Expr(:block, node.line, analysisexpr(node))))
             inferred = deducetype(func, thistype)
-            inferred === Union{} && error("Cannot deduce type for $(node.cons).")
+            if inferred === Union{}
+                conditional || error("Cannot deduce type for $(node.cons).")
+                types[node.name] = Union{}
+                block.canreturn = false
+                continue
+            end
             hasmethod(constructtype2, Tuple{Type{inferred}}) ||
                 error("$(node.cons) is neither a construct nor a type.")
             T = types[node.name] = constructtype2(inferred)
@@ -210,6 +222,7 @@ function construct_impl(m::Module, source::LineNumberNode, constructname::Symbol
         fields = FieldSlot[info for info in infos if info isa FieldSlot]
         names = Tuple(field.name for field in fields)
         types = inferlayout!(m, layout, names, Dict{Symbol, Type}(name => Any for name in names))
+        layout.canreturn || error("Cannot deduce a returning layout for $(structdef.args[2]).")
         for field in fields
             field.type = types[field.name]
         end
@@ -363,20 +376,39 @@ function generatedeserializemethod(constructname, structname, fields, layout)
     end)
 end
 
-function sizeexpression(block)
+# Stop estimation at the point a layout actually reads an unknown field. An
+# undefined placeholder would look like a present value to isnothing or ===.
+struct UnknownSizeInput <: Exception end
+struct SizeProbe{T, C<:Container{T}} <: Container{T}
+    container::C
+end
+function Base.getproperty(probe::SizeProbe, name::Symbol)
+    value = getproperty(getfield(probe, :container), name)
+    value isa UndefProperty && throw(UnknownSizeInput())
+    value
+end
+Base.propertynames(probe::SizeProbe, private::Bool=false) = propertynames(getfield(probe, :container), private)
+
+function sizeexpression(branch::ConditionalLayout, unknown)
+    branch.yes.canreturn || return sizeexpression(branch.no, unknown)
+    branch.no.canreturn || return sizeexpression(branch.yes, unknown)
+    :(union($(sizeexpression(branch.yes, unknown)), $(sizeexpression(branch.no, unknown))))
+end
+
+function sizeexpression(block::LayoutBlock, unknown)
     # Use local subtotals for whole arms so fields within an arm stay correlated.
     total = gensym(:size)
     body = Expr(:block, :($total = ConstructSize(0)))
     for node in block.nodes
         if node isa ConditionalLayout
-            estimate = :(union($(sizeexpression(node.yes)), $(sizeexpression(node.no))))
+            estimate = sizeexpression(node, unknown)
         else
             push!(body.args, node.line)
             layout = escape_excludes(analysisexpr(node), [this])
             estimate = :(try
                 estimatesize($layout; with_property(contextkw, $(QuoteNode(node.name)))...)
             catch ex
-                ex isa MethodError || rethrow()
+                ex isa $unknown || rethrow()
                 UnboundedSize(0)
             end)
         end
@@ -387,9 +419,13 @@ function sizeexpression(block)
 end
 
 function generateestimatesizemethod(constructname, structname, layout)
+    container = :(Container{$(esc(structname))}())
+    conditional = any(node -> node isa ConditionalLayout, layout.nodes)
+    input = conditional ? :(SizeProbe($container)) : container
+    unknown = conditional ? UnknownSizeInput : MethodError
     :(function $(GlobalRef(Constructs, :estimatesize))(::$(esc(constructname)); contextkw...)
-        this = Container{$(esc(structname))}()
-        $(sizeexpression(layout))
+        this = $input
+        $(sizeexpression(layout, unknown))
     end)
 end
 

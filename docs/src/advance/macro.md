@@ -120,7 +120,10 @@ Mutually exclusive declarations with the same name share one field, positioned
 at its first appearance in the record. Its type includes `Nothing` if any path
 omits it. Each branch retains its own wire order. Size estimation sums the
 fields within each branch and takes the union of those estimates, counting an
-omitted branch as zero bytes.
+omitted branch as zero bytes. A field layout can explicitly reject a tag with
+`throw(ValidationError("unsupported tag"))`. Reading or writing that tag raises
+the error. Only returning alternatives contribute to the field's value type
+and the size estimate.
 
 
 ## Hidden fields and derived lengths
@@ -218,9 +221,11 @@ constructs before the record declaration. A missing annotation or an expression
 whose construct type cannot be inferred causes a macro-expansion error.
 
 `estimatesize(Record)` runs with an initially empty container, without a particular
-record instance. Static fields contribute their estimates. A dependent layout
-that raises `MethodError` when given an undefined field contributes
-`UnboundedSize(0)`; other exceptions propagate.
+record instance. Static fields contribute their estimates. In a conditional
+record, a field whose size calculation reads an unknown `this` property
+contributes `UnboundedSize(0)`. This includes checks for an optional field's
+presence. In a record with no conditional layouts, a dependent layout that
+raises `MethodError` on an undefined field also contributes `UnboundedSize(0)`.
 
 ```jldoctest macro_fields
 julia> estimatesize(Packet) == UnboundedSize(3)
