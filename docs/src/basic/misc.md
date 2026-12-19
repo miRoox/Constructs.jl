@@ -135,8 +135,10 @@ prefix on writing; the byte count must fit the prefix type. Their size estimates
 are `ExactSize(n)` and the prefix estimate plus `UnboundedSize(0)`, respectively.
 `NullTerminatedString` has the fallback estimate `UnboundedSize(0)`.
 
-`NullTerminatedString` cannot preserve embedded null characters on a round trip.
-Its reader uses `readuntil`, which can return text at EOF without a terminator.
+`NullTerminatedString` stops at the first null character, leaving subsequent
+fields available even on a non-seekable stream. Its byte count includes the
+encoded terminator. For UTF-7 the terminating shift must end with `-`.
+Embedded nulls cannot round-trip. The reader can return text at EOF without a terminator.
 Likewise, the other string readers use `read(io, n)` without a separate check for
 a short payload. If strict framing is required, check the consumed byte count.
 The current padded-string trimming implementation assumes a single-byte null

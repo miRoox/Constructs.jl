@@ -19,6 +19,7 @@ export
     PropertyPath,
     UnboundedUpper,
     ConstructSize,
+    constructSizeUnion,
     ExactSize,
     RangedSize,
     UnboundedSize,

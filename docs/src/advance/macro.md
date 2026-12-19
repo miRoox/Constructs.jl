@@ -161,11 +161,15 @@ true
 ```
 
 While reading, `count` comes from the input and is available before `payload`.
-While writing, the getter can see the stored payload before it is written and
-the computed default is stored in `this.count` for the later array layout.
-The getter ignores its argument because default lookup passes an
-[`UndefProperty`](@ref), rather than a stored length value. A hidden field without
+While writing, the getter can see the stored payload before it is written.
+After the write succeeds, the array layout sees the computed length in `this.count`.
+The getter ignores its argument because default lookup for a hidden field
+passes an [`UndefProperty`](@ref). A hidden field without
 an appropriate default can parse successfully but fail to serialize.
+
+For both visible and hidden `Overwrite` fields, the getter runs once per write.
+If a stored tag of 0 is overwritten with 1, a subsequent `if this.tag == 1`
+takes the true branch. The caller's record keeps its original tag.
 
 ## Expand `@construct`
 

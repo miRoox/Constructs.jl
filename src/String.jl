@@ -130,11 +130,50 @@ serialize(cons::NullTerminatedString{S, RawEncoding}, s::IO, obj::S; contextkw..
 deserialize(cons::NullTerminatedString{S, RawEncoding}, s::IO; contextkw...) where {S<:AbstractString} = convert(S, readuntil(s, S("\0")))
 
 function serialize(cons::NullTerminatedString{S, Enc}, s::IO, obj::S; contextkw...) where {S<:AbstractString, Enc<:Encoding}
-    p = StringEncoder(s, Enc(), encoding(S))
-    write(p, obj, "\0")
+    # The encoder counts input bytes and may emit more output on close.
+    buf = IOBuffer()
+    p = StringEncoder(buf, Enc(), encoding(S))
+    write(p, obj, S("\0"))
     close(p)
+    write(s, take!(buf))
 end
 
 function deserialize(cons::NullTerminatedString{S, Enc}, s::IO; contextkw...) where {S<:AbstractString, Enc<:Encoding}
-    S(readuntil(StringDecoder(s, Enc(), encoding(S)), "\0"))
+    # Bound the decoder's input first when NUL has a unique code unit. A zero
+    # word is endian-independent; reinterpret preserves the original byte order.
+    if Enc() in (enc"UTF-8", enc"GB18030", enc"ASCII")
+        return StringEncodings.decode(S, readuntil(s, 0x00), Enc())
+    elseif Enc() in (enc"UTF-16LE", enc"UTF-16BE", enc"UTF-16")
+        words = readuntil(s, 0x0000)
+        return StringEncodings.decode(S, collect(reinterpret(UInt8, words)), Enc())
+    elseif Enc() in (enc"UTF-32LE", enc"UTF-32BE", enc"UTF-32")
+        words = readuntil(s, 0x00000000)
+        return StringEncodings.decode(S, collect(reinterpret(UInt8, words)), Enc())
+    end
+
+    # For other encodings, feed a push converter one byte at a time. A
+    # StringDecoder on the original stream could read past the terminator.
+    decoded = Base.PipeBuffer()
+    converter = StringEncoder(decoded, enc"UTF-8", Enc())
+    bytes = UInt8[]
+    try
+        while !eof(s)
+            write(converter, read(s, UInt8))
+            flush(converter)
+            while bytesavailable(decoded) > 0
+                byte = read(decoded, UInt8)
+                if iszero(byte)
+                    # UTF-7 emits NUL before the '-' ending its shifted run.
+                    if uppercase(String(Enc())) in ("UTF-7", "UTF7", "UNICODE-1-1-UTF-7", "CSUNICODE11UTF7")
+                        read(s, UInt8) == UInt8('-') || throw(ValidationError("unterminated UTF-7 shift"))
+                    end
+                    return S(String(bytes))
+                end
+                push!(bytes, byte)
+            end
+        end
+    finally
+        close(converter)
+    end
+    S(String(bytes))
 end

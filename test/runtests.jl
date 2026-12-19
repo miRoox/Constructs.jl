@@ -11,6 +11,7 @@ end
 
 @testset "Constructs.jl" begin
     include("conditional_layouts.jl")
+    include("field_io.jl")
     @testset "context" begin
         @test PropertyPath() == PropertyPath([])
         @test repr(PropertyPath()) == "(this)"
@@ -43,6 +44,17 @@ end
             @test repr(UnboundedUpper()) == "+∞"
         end
         @testset "ConstructSize" begin
+            @testset "size unions and Base dispatch" begin
+                @test union(1, 2) == [1, 2]
+                @test union(2, 1, 2) == [2, 1]
+                @test union(ExactSize(2)) == ExactSize(2)
+                @test union(ExactSize(3), 2, 4) == RangedSize(2, 4)
+                @test union(4, RangedSize(2, 3), UnboundedSize(5)) == UnboundedSize(2)
+                @test constructSizeUnion(3, 1, 2) == RangedSize(1, 3)
+                @test constructSizeUnion(2, 2) == ExactSize(2)
+                @test constructSizeUnion(3, 2, RangedSize(4, 6)) == RangedSize(2, 6)
+                @test constructSizeUnion(3, 2, UnboundedSize(1)) == UnboundedSize(1)
+            end
             @test ConstructSize(1, 1) == ExactSize(1)
             @test convert(Int, ExactSize(2)) == 2
             @test ConstructSize(1, 2) == RangedSize(1, 2)
