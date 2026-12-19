@@ -69,6 +69,7 @@ mutable struct FieldSlot
     line::LineNumberNode
     hidden::Bool
     type::Type
+    temporary::Type
 end
 
 struct OtherStructInfo
@@ -156,7 +157,7 @@ function parselayout(m, body, line, declarations, slots; inbranch=false)
             name = Meta.isexpr(lhs, :vect, 1) ? only(lhs.args) : lhs
             name isa Symbol || error("invalid syntax: invalid field $lhs.")
             slot = get!(slots, name) do
-                field = FieldSlot(name, line, hidden, Any)
+                field = FieldSlot(name, line, hidden, Any, Union{})
                 push!(declarations, field)
                 field
             end
@@ -173,7 +174,7 @@ function parselayout(m, body, line, declarations, slots; inbranch=false)
     block
 end
 
-function inferlayout!(m, block, names, types; conditional=false)
+function inferlayout!(m, block, names, types, slots; conditional=false)
     for node in block.nodes
         if !block.canreturn
             # Declarations after a rejecting expression never supply a value.
@@ -182,14 +183,25 @@ function inferlayout!(m, block, names, types; conditional=false)
             end
         elseif node isa ConditionalLayout
             # Each arm sees the types already known on its own execution path.
+            branchnames = layoutnames(node)
             armtypes = map((node.yes, node.no)) do arm
                 state = copy(types)
-                for name in setdiff(layoutnames(node), arm.names)
+                for name in setdiff(branchnames, arm.names)
                     state[name] = Nothing
                 end
-                inferlayout!(m, arm, names, state; conditional=true)
+                inferlayout!(m, arm, names, state, slots; conditional=true)
+                if !arm.canreturn
+                    # A rejected path can set or clear slots before it throws,
+                    # but none of those values reach the record constructor.
+                    for name in branchnames
+                        slot = slots[name]
+                        slot.temporary = Union{slot.temporary, state[name]}
+                        state[name] = Union{}
+                    end
+                end
+                state
             end
-            for name in layoutnames(node)
+            for name in branchnames
                 types[name] = Union{armtypes[1][name], armtypes[2][name]}
             end
             block.canreturn = node.yes.canreturn || node.no.canreturn
@@ -206,7 +218,9 @@ function inferlayout!(m, block, names, types; conditional=false)
             hasmethod(constructtype2, Tuple{Type{inferred}}) ||
                 error("$(node.cons) is neither a construct nor a type.")
             T = types[node.name] = constructtype2(inferred)
-            if !conditional && T isa inferred
+            if T === Union{}
+                block.canreturn = false
+            elseif !conditional && T isa inferred
                 node.cons = Construct(T)
             end
         end
@@ -221,7 +235,7 @@ function construct_impl(m::Module, source::LineNumberNode, constructname::Symbol
         layout = parselayout(m, structdef.args[3], source, infos, slots)
         fields = FieldSlot[info for info in infos if info isa FieldSlot]
         names = Tuple(field.name for field in fields)
-        types = inferlayout!(m, layout, names, Dict{Symbol, Type}(name => Any for name in names))
+        types = inferlayout!(m, layout, names, Dict{Symbol, Type}(name => Any for name in names), slots)
         layout.canreturn || error("Cannot deduce a returning layout for $(structdef.args[2]).")
         for field in fields
             field.type = types[field.name]
@@ -290,7 +304,7 @@ function generatecontainerdef(structname::Symbol, fields::Vector{FieldSlot})
     sizehint!(bodyexpr.args, 2 * length(fields))
     for field in fields
         push!(bodyexpr.args, field.line)
-        push!(bodyexpr.args, Expr(:(::), field.name, Union{field.type, UndefProperty{field.type}}))
+        push!(bodyexpr.args, Expr(:(::), field.name, Union{field.type, field.temporary, UndefProperty{field.type}}))
     end
     tuple(
         Expr(:struct,

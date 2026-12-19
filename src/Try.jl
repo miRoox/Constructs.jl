@@ -47,11 +47,7 @@ function deserialize(cons::Try2, s::IO; contextkw...)
 end
 
 function serialize(cons::Try2{TU, T1, T2, TSubCon1, TSubCon2}, s::IO, v::T1; contextkw...) where {TU, T2, T1<:T2, TSubCon1, TSubCon2}
-    fallback = position(s)
-    try
-        serialize(cons.subcon1, s, v; contextkw...)
-    catch
-        seek(s, fallback)
+    serialize_or(cons.subcon1, s, v, contextkw) do
         serialize(cons.subcon2, s, v; contextkw...)
     end
 end

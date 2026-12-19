@@ -33,7 +33,13 @@ function swrite(enc::Encoding, s::IO, obj::S) where {S<:AbstractString}
 end
 
 # FIXME: HERE it assumes the null in the target string encoding is single-byte.
-trim_end(b::AbstractVector{UInt8}) = @inbounds view(b, 1:findlast(!iszero, b))
+trim_end(b::AbstractVector{UInt8}) = view(b, 1:something(findlast(!iszero, b), 0))
+
+function read_string_bytes(s::IO, n::Integer)
+    bytes = read(s, n)
+    length(bytes) == n || throw(EOFError())
+    bytes
+end
 
 function serialize(cons::PaddedString{S, Enc}, s::IO, obj::S; contextkw...) where {S<:AbstractString, Enc}
     start = position(s)
@@ -46,9 +52,9 @@ function serialize(cons::PaddedString{S, Enc}, s::IO, obj::S; contextkw...) wher
     cons.size
 end
 
-deserialize(cons::PaddedString{S, RawEncoding}, s::IO; contextkw...) where {S<:AbstractString} = S(trim_end(read(s, cons.size)))
+deserialize(cons::PaddedString{S, RawEncoding}, s::IO; contextkw...) where {S<:AbstractString} = S(trim_end(read_string_bytes(s, cons.size)))
 function deserialize(cons::PaddedString{S, Enc}, s::IO; contextkw...) where {S<:AbstractString, Enc<:Encoding}
-    b = IOBuffer(read(s, cons.size); read=true)
+    b = IOBuffer(read_string_bytes(s, cons.size); read=true)
     S(trim_end(read(StringDecoder(b, Enc(), encoding(S)))))
 end
 
@@ -94,11 +100,11 @@ end
 
 function deserialize(cons::PrefixedString{S, RawEncoding, I, TSizeCon}, s::IO; contextkw...) where {S<:AbstractString, I, TSizeCon}
     size = deserialize(cons.sizecon, s; contextkw...)
-    S(read(s, size))
+    S(read_string_bytes(s, size))
 end
 function deserialize(cons::PrefixedString{S, Enc, I, TSizeCon}, s::IO; contextkw...) where {S<:AbstractString, Enc<:Encoding, I, TSizeCon}
     size = deserialize(cons.sizecon, s; contextkw...)
-    b = IOBuffer(read(s, size); read=true)
+    b = IOBuffer(read_string_bytes(s, size); read=true)
     S(read(StringDecoder(b, Enc(), encoding(S))))
 end
 

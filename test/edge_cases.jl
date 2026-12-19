@@ -1,0 +1,123 @@
+using Constructs
+using Test
+
+@testset "PrefixedArray argument validation" begin
+    @test_throws ArgumentError PrefixedArray(Float64, UInt8)
+    @test_throws ArgumentError PrefixedArray(Sequence(UInt8, Float32), UInt8)
+    @test_throws ArgumentError PrefixedArray(Vector{UInt8}, Float64, UInt8)
+    @test_throws ArgumentError PrefixedArray(Matrix{UInt8}, UInt8, UInt8)
+    @test_throws ArgumentError PrefixedArray(BitVector, UInt8, UInt8)
+    @test_throws ArgumentError PrefixedArray(Vector{Int8}, Sequence(UInt8, UInt16), Int8)
+    layout = PrefixedArray(BitMatrix, Sequence(UInt8, UInt16be), Bool)
+    bits = BitMatrix([true false; true true])
+    @test deserialize(layout, serialize(layout, bits)) == bits
+end
+
+struct IndexedSize <: Construct{UInt8} end
+function Constructs.estimatesize(::IndexedSize; kw...)
+    ExactSize(only(kw[Constructs.pathkw].segments))
+end
+
+@testset "One-member size estimates" begin
+    @test estimatesize(Tuple{UInt16}) == ExactSize(2)
+    @test estimatesize(Sequence(IndexedSize())) == ExactSize(1)
+    for member in (UInt16be, Char, PrefixedString(UInt8))
+        @test estimatesize(Sequence(member)) == estimatesize(member)
+    end
+end
+
+@testset "GreedyVector paths and iteration limit" begin
+    indexed(v; kw...) = xor(v, UInt8(last(kw[Constructs.pathkw].segments)::Int))
+    layout = GreedyVector(Adapter(UInt8, indexed))
+    values = [0x10, 0x10]
+    bytes = serialize(layout, values)
+    @test bytes == [0x11, 0x12]
+    @test deserialize(layout, bytes; max_iter=2) == values
+    io = IOBuffer(bytes)
+    @test_throws ExceedMaxIterations deserialize(layout, io; max_iter=1)
+    @test position(io) == 1
+    io = IOBuffer(b"\x12\x34\xff")
+    @test deserialize(GreedyVector(UInt16be), io) == [0x1234]
+    @test read(io) == [0xff]
+end
+
+@testset "Complete string fields" begin
+    for enc in ((), ("UTF-8",), ("UTF-16LE",), ("GB18030",))
+        padded = PaddedString(4, enc...)
+        prefixed = PrefixedString(UInt8, enc...)
+        @test deserialize(padded, zeros(UInt8, 4)) == ""
+        @test deserialize(PaddedString(0, enc...), UInt8[]) == ""
+        @test deserialize(prefixed, [0x00]) == ""
+        for layout in (padded, prefixed)
+            for value in ("", "ab")
+                bytes = serialize(layout, value)
+                io = IOBuffer(vcat(bytes, 0xff))
+                @test deserialize(layout, io) == value
+                @test read(io) == [0xff]
+                @test_throws EOFError deserialize(layout, bytes[1:end-1])
+            end
+        end
+        @test_throws EOFError deserialize(padded, b"\0\0")
+        @test_throws EOFError deserialize(prefixed, b"\x04a")
+    end
+    io = IOBuffer(b"\x04a")
+    @test deserialize(Optional(PrefixedString(UInt8)), io) === nothing
+    @test position(io) == 0
+    @test deserialize(Try(PaddedString(4), UInt8), io) == 0x04
+    @test position(io) == 1
+end
+
+@testset "Padded consumes all reserved bytes" begin
+    @test deserialize(Padded(0), UInt8[]) === nothing
+    @test_throws EOFError deserialize(Padded(1), UInt8[])
+    @test_throws EOFError deserialize(Padded(UInt8, 3), [0x11, 0xff])
+    @test deserialize(Padded(UInt8, 1), [0x11]) == 0x11
+    @test_throws PaddedError deserialize(Padded(UInt16be, 1), [0x11, 0x22])
+    io = IOBuffer(vcat(0x11, fill(0xff, 8193), 0x22))
+    @test deserialize(Padded(UInt8, 8194), io) == 0x11
+    @test read(io) == [0x22]
+    @test_throws EOFError deserialize(Padded(8193), zeros(UInt8, 8192))
+    @test_throws EOFError deserialize(Sequence(UInt8, Padded(typemax(UInt))), [0x11])
+    mktemp() do _, file
+        write(file, 0x11)
+        seekstart(file)
+        @test_throws EOFError deserialize(Padded(UInt8, 2), file)
+    end
+end
+
+struct PartialOutput <: IO end
+Base.write(::PartialOutput, bytes::Vector{UInt8}) = length(bytes) - 1
+
+@testset "Speculative serialization" begin
+    bad = Padded(UInt16le, 1) # writes both bytes before throwing
+    small = Adapter(UInt8, UInt16)
+    choice = Try(bad, small)
+    optional = Optional(bad, 0x0000)
+    @test serialize(choice, 0x0022) == [0x22]
+    @test isempty(serialize(optional, 0x0022))
+    @test serialize(Try(bad, bad, small), 0x0022) == [0x22]
+    @test serialize(Optional(choice, 0x0000), 0x0022) == [0x22]
+    @test serialize(Sequence(optional, UInt8), (0x0022, 0xff)) == [0xff]
+
+    for (layout, n, expected) in ((choice, 1, b"p\x22yz"), (optional, 0, b"pxyz"))
+        io = IOBuffer()
+        write(io, b"pxyz")
+        seek(io, 1)
+        @test serialize(layout, io, 0x0022) == n
+        @test position(io) == 1 + n
+        @test take!(io) == expected
+    end
+    io = IOBuffer()
+    @test_throws PaddedError serialize(Try(bad, bad), io, 0x1234)
+    @test take!(io) == [0x34, 0x12] # final branch still writes directly
+
+    for layout in (Try(UInt16be, small), Optional(UInt16be, 0x0000))
+        stream = Base.PipeBuffer()
+        @test serialize(layout, stream, 0x0022) == 2
+        @test read(stream) == [0x00, 0x22]
+        @test_throws "short write" serialize(layout, PartialOutput(), 0x0022)
+        @test_throws ArgumentError serialize(layout, IOBuffer(b""), 0x0022)
+    end
+    mask = Adapter(UInt8, (v; mask, kw...) -> xor(v, mask))
+    @test serialize(Try(mask, UInt8), 0x11; mask=0xff) == [0xee]
+end
