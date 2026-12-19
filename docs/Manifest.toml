@@ -28,7 +28,7 @@ version = "1.3.0+1"
 deps = ["Serialization", "StringEncodings"]
 path = ".."
 uuid = "ba9efadc-3ee3-4b4a-abe2-d0e326fbcffa"
-version = "0.2.0"
+version = "0.3.0"
 
     [deps.Constructs.extensions]
     ConstructsStaticArraysExt = "StaticArrays"
