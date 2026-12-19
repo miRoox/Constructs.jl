@@ -327,16 +327,23 @@ function fieldio(field, operation, conditional)
         return :(setcontainerproperty!(this, $name, deserialize($layout, s; $context...)))
     end
     field.hidden && (layout = :(Construct($layout)))
+    value = field.hidden ? :(default(cons; kw...)) : :(getproperty(this, $name))
     body = quote
         cons = $layout
         kw = $context
+        fieldvalue = $value
     end
-    if field.hidden
-        push!(body.args, :(setcontainerproperty!(this, $name, default(cons; kw...))))
-    end
-    value = :(getproperty(this, $name))
-    conditional && push!(body.args, :(checkfieldtype(cons, $value, kw)))
-    push!(body.args, :(result += serialize(cons, s, $value; kw...)))
+    conditional && push!(body.args, :(checkfieldtype(cons, fieldvalue, kw)))
+    # A hidden Overwrite already ran its getter in default. For a stored
+    # field, apply it once before passing the logical value to the child.
+    writer = field.hidden ? :(cons isa Overwrite ? subcon(cons) : cons) : :cons
+    push!(body.args, quote
+        writer, written = preparefield($writer, fieldvalue, kw)
+        result += serialize(writer, s, written; kw...)
+        if $(field.hidden) || cons isa Overwrite
+            setcontainerproperty!(this, $name, written)
+        end
+    end)
     body
 end
 

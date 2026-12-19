@@ -39,11 +39,25 @@ Base.convert(::Type{ConstructSize}, x::Integer) = convert(ExactSize, x)
 
 Base.:+(x::ConstructSize, y::ConstructSize) = ConstructSize(lower(x) + lower(y), upper(x) + upper(y))
 Base.:*(x::ConstructSize, y::ConstructSize) = ConstructSize(lower(x) * lower(y), upper(x) * upper(y))
-Base.union(x::ConstructSize, y::ConstructSize) = ConstructSize(min(lower(x), lower(y)), max(upper(x), upper(y)))
 Base.:+(x::Union{ConstructSize, Integer}, y::Union{ConstructSize, Integer}) = +(promote(x, y)...)
 Base.:*(x::Union{ConstructSize, Integer}, y::Union{ConstructSize, Integer}) = *(promote(x, y)...)
-Base.union(x::Union{ConstructSize, Integer}, y::Union{ConstructSize, Integer}) = union(promote(x, y)...)
-Base.union(x::Union{ConstructSize, Integer}, rest::Vararg{Union{ConstructSize, Integer}}) = reduce(union, rest; init=x)
+
+"""
+    constructSizeUnion(x, rest...) -> ConstructSize
+
+Return the smallest size range covering all arguments. Integers represent exact
+sizes. Use this function for integer-only inputs or when the first construct
+size occurs after the second argument. Otherwise `union` also works.
+"""
+function constructSizeUnion(x::Union{ConstructSize, Integer}, rest::Vararg{Union{ConstructSize, Integer}})
+    foldl(rest; init=ConstructSize(x)) do bounds, item
+        size = ConstructSize(item)
+        ConstructSize(min(lower(bounds), lower(size)), max(upper(bounds), upper(size)))
+    end
+end
+
+Base.union(x::ConstructSize, rest::Vararg{Union{ConstructSize, Integer}}) = constructSizeUnion(x, rest...)
+Base.union(x::Integer, y::ConstructSize, rest::Vararg{Union{ConstructSize, Integer}}) = constructSizeUnion(x, y, rest...)
 
 Base.:(==)(::ConstructSize, ::Integer) = false
 Base.:(==)(::Integer, ::ConstructSize) = false

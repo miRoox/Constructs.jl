@@ -140,8 +140,16 @@ There are three field forms:
 
 Hidden and anonymous fields are still read and written. On serialization the
 macro obtains their values through [`Constructs.default`](@ref). `Const` and
-`Padded` are common anonymous fields. To calculate a hidden length from the
-payload, use [`Overwrite`](@ref):
+`Padded` are common anonymous fields.
+
+A hidden field becomes available through `this` only after its read or write
+succeeds. During validation of `[marker]`, `this.marker` is still an
+[`UndefProperty`](@ref), even when a default has already been computed.
+Use the validator argument to check the current value, for example
+`[marker]::Validator(UInt8, v -> v <= 0x01)`. A later field can then use
+`Validator(UInt8, v -> v === this.marker)` to check that it repeats the marker.
+
+To calculate a hidden length from the payload, use [`Overwrite`](@ref):
 
 ```jldoctest
 julia> @construct struct Message
@@ -161,11 +169,15 @@ true
 ```
 
 While reading, `count` comes from the input and is available before `payload`.
-While writing, the getter can see the stored payload before it is written and
-the computed default is stored in `this.count` for the later array layout.
-The getter ignores its argument because default lookup passes an
-[`UndefProperty`](@ref), rather than a stored length value. A hidden field without
+While writing, the getter can see the stored payload before it is written.
+After the write succeeds, the array layout sees the computed length in `this.count`.
+The getter ignores its argument because default lookup for a hidden field
+passes an [`UndefProperty`](@ref). A hidden field without
 an appropriate default can parse successfully but fail to serialize.
+
+For both visible and hidden `Overwrite` fields, the getter runs once per write.
+If a stored tag of 0 is overwritten with 1, a subsequent `if this.tag == 1`
+takes the true branch. The caller's record keeps its original tag.
 
 ## Expand `@construct`
 

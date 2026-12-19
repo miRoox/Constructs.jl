@@ -139,6 +139,7 @@ PropertyPath
 
 ```@docs
 ConstructSize
+constructSizeUnion
 ExactSize
 RangedSize
 UnboundedSize

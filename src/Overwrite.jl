@@ -50,3 +50,8 @@ encode(cons::Overwrite{T, TSubCon, GT}, obj::T; contextkw...) where {T, TSubCon,
 decode(::Overwrite{T, TSubCon, GT}, obj::T; contextkw...) where {T, TSubCon, GT} = obj
 
 default(cons::Overwrite{T, TSubCon, GT}; contextkw...) where {T, TSubCon, GT<:Function} = convert(T, apply_optional_contextkw(cons.getter, UndefProperty{T}(), contextkw))
+
+# Resolve consecutive overwrites, stopping before representation changes
+# such as byte-order conversion. Later fields see the final logical value.
+preparefield(cons, value, kw) = (cons, value)
+preparefield(cons::Overwrite, value, kw) = preparefield(subcon(cons), encode(cons, value; kw...), kw)
