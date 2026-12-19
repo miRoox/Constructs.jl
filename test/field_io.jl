@@ -1,6 +1,27 @@
 using Constructs
 using Test
 
+@testset "Hidden fields become visible after successful I/O" begin
+    @construct struct SelfReferencingMarker
+        [marker]::Validator(UInt8, v -> v === this.marker)
+    end
+
+    io = IOBuffer()
+    @test_throws ValidationError serialize(io, SelfReferencingMarker())
+    @test isempty(take!(io))
+    @test_throws ValidationError deserialize(SelfReferencingMarker, [0x00])
+
+    @construct struct RepeatedMarker
+        [marker]::Validator(UInt8, v -> this.marker isa UndefProperty && v <= 0x01)
+        echo::Validator(UInt8, v -> v === this.marker)
+    end
+
+    @test serialize(RepeatedMarker(0x00)) == [0x00, 0x00]
+    @test_throws ValidationError serialize(RepeatedMarker(0x01))
+    @test deserialize(RepeatedMarker, [0x01, 0x01]) === RepeatedMarker(0x01)
+    @test_throws ValidationError deserialize(RepeatedMarker, [0x01, 0x00])
+end
+
 @testset "Overwrite in dependent layouts" begin
     @construct struct OverwrittenTag
         tag::Overwrite(UInt8, 0x01)

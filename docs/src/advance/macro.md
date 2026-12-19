@@ -140,8 +140,16 @@ There are three field forms:
 
 Hidden and anonymous fields are still read and written. On serialization the
 macro obtains their values through [`Constructs.default`](@ref). `Const` and
-`Padded` are common anonymous fields. To calculate a hidden length from the
-payload, use [`Overwrite`](@ref):
+`Padded` are common anonymous fields.
+
+A hidden field becomes available through `this` only after its read or write
+succeeds. During validation of `[marker]`, `this.marker` is still an
+[`UndefProperty`](@ref), even when a default has already been computed.
+Use the validator argument to check the current value, for example
+`[marker]::Validator(UInt8, v -> v <= 0x01)`. A later field can then use
+`Validator(UInt8, v -> v === this.marker)` to check that it repeats the marker.
+
+To calculate a hidden length from the payload, use [`Overwrite`](@ref):
 
 ```jldoctest
 julia> @construct struct Message
