@@ -48,8 +48,9 @@ terminator used by the default `String` construct. A mismatch raises
 ## Padded
 
 [`Padded(element, n)`](@ref Constructs.Padded) reserves a total of `n` bytes for a field.
-Deserialization reads the value and skips the remaining bytes without checking
-their contents. Serialization writes the value followed by zero bytes.
+Deserialization reads the value and consumes all remaining padding bytes.
+Any padding byte is valid. Missing padding raises `EOFError`.
+Serialization writes the value followed by zero bytes.
 
 ```jldoctest
 julia> deserialize(Padded(UInt16be, 4), b"\x01\x02\xaa\xff")
@@ -68,9 +69,8 @@ true
 `Padded(n)` is shorthand for `Padded(Nothing, n)` and represents reserved bytes.
 If the sub-construct consumes more than `n` bytes, [`PaddedError`](@ref) is raised
 after that operation. The wrapper does not bound the sub-construct's IO or undo
-bytes already consumed or written. Skipping is delegated to the stream and does
-not independently validate that all padding bytes exist. The size estimate is
-`ExactSize(n)`; its default delegates to the sub-construct.
+bytes already consumed or written. The size estimate is `ExactSize(n)`.
+The default delegates to the sub-construct.
 
 ## Overwrite
 
@@ -121,6 +121,9 @@ true
 julia> deserialize(PaddedString(4), b"hi\0\0")
 "hi"
 
+julia> deserialize(PaddedString(4), zeros(UInt8, 4))
+""
+
 julia> serialize(PrefixedString(UInt16le), "é") == b"\x02\x00\xc3\xa9"
 true
 
@@ -139,11 +142,10 @@ are `ExactSize(n)` and the prefix estimate plus `UnboundedSize(0)`, respectively
 fields available even on a non-seekable stream. Its byte count includes the
 encoded terminator. For UTF-7 the terminating shift must end with `-`.
 Embedded nulls cannot round-trip. The reader can return text at EOF without a terminator.
-Likewise, the other string readers use `read(io, n)` without a separate check for
-a short payload. If strict framing is required, check the consumed byte count.
-The current padded-string trimming implementation assumes a single-byte null
-after decoding and does not handle an entirely zero-filled field; prefer a
-length-prefixed representation when empty strings must be supported.
+
+`PaddedString` and `PrefixedString` require all declared bytes before decoding.
+A short payload raises `EOFError`, including when an encoding is specified.
+A zero-length field and a fully zero-padded string both decode to the empty string.
 
 ## Zero-byte values and Julia serialization
 

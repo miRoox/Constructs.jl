@@ -44,9 +44,9 @@ first branch already succeeds. The choice is based on success, including
 validation, rather than on consuming the most bytes.
 
 Serialization uses the value's Julia type to select a branch. When the first
-branch's type is a subtype of the second's, it tries the first branch and rewinds
-on failure before using the second. Otherwise, a failure in the selected branch
-propagates; writing does not unconditionally try every alternative.
+branch's type is a subtype of the second's, it buffers the first branch's output
+and discards it on failure before trying the second. Otherwise, a failure in
+the selected branch propagates.
 
 ```jldoctest
 julia> alternatives = Try(Const(0x01), UInt8);
@@ -88,7 +88,7 @@ true
 When serializing, a value of the element type is written using that construct;
 a value belonging only to the fallback type writes zero bytes. If the element
 type is a subtype of the fallback type (including when both types are equal),
-serialization attempts the element and suppresses a failure after rewinding.
+serialization buffers the element and discards the output if the attempt fails.
 This is a type-based rule, not an equality test against the fallback:
 
 ```jldoctest
@@ -111,8 +111,19 @@ reach the caller. A missing optional field also cannot be distinguished from a
 present field whose bytes happen to parse successfully; protocols with a
 presence flag need to model that flag explicitly.
 
-Rewinding restores the stream position, but does not undo callback side effects.
-During serialization it also does not truncate bytes already written by a failed
-branch. A custom branch that writes and then throws can therefore leave trailing
-data behind. Validate before writing, or serialize such a branch into a temporary
-buffer before copying it to the destination.
+Only attempts that can fall back use a temporary `IOBuffer`. Its position starts
+at zero and its memory use grows with the attempted output. A failed attempt
+leaves the destination's position and contents unchanged. For example, the
+first layout below writes two bytes before detecting that the field is too small.
+
+```jldoctest
+julia> layout = Try(Padded(UInt16le, 1), Adapter(UInt8, UInt16));
+
+julia> serialize(layout, 0x0022) == [0x22]
+true
+```
+
+The final branch writes directly and can leave partial output if it fails.
+Errors and short writes while copying a successful attempt to the destination
+propagate to the caller. Recovery cannot undo bytes already accepted by the
+destination or side effects of callbacks.

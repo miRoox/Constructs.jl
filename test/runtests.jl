@@ -12,6 +12,7 @@ end
 @testset "Constructs.jl" begin
     include("conditional_layouts.jl")
     include("field_io.jl")
+    include("edge_cases.jl")
     @testset "context" begin
         @test PropertyPath() == PropertyPath([])
         @test repr(PropertyPath()) == "(this)"
@@ -340,8 +341,9 @@ end
             end
             @testset "GB18030" begin
                 @test deserialize(PrefixedString(UInt8, "GB18030"), b"\x03\xb0\xa1a\xa6\xce") == "啊a"
-                @test deserialize(PrefixedString(UInt16le, "GB18030"), b"\x05\x00\xb0\xa1a\0") == "啊a\0"
-                @test deserialize(PrefixedString(UInt16le, "GB18030"), b"\x05\x00\xb0\xa1\0a") == "啊\0a"
+                @test deserialize(PrefixedString(UInt16le, "GB18030"), b"\x04\x00\xb0\xa1a\0") == "啊a\0"
+                @test deserialize(PrefixedString(UInt16le, "GB18030"), b"\x04\x00\xb0\xa1\0a") == "啊\0a"
+                @test_throws EOFError deserialize(PrefixedString(UInt16le, "GB18030"), b"\x05\x00\xb0\xa1a\0")
                 @test serialize(PrefixedString(UInt8, "GB18030"), "啊a") == b"\x03\xb0\xa1a"
                 @test serialize(PrefixedString(UInt16le, "GB18030"), "啊\0a") == b"\x04\x00\xb0\xa1\0a"
                 @test_throws InexactError serialize(PrefixedString(UInt8, "GB18030"), '啊'^0xff)

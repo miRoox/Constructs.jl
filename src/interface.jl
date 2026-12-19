@@ -97,6 +97,20 @@ function serialize(cons::Construct{T}, obj; contextkw...) where {T}
     return take!(io)
 end
 
+# Only speculative writes can be discarded. Never retry a failed commit:
+# the destination may already have accepted part of the payload.
+function serialize_or(fallback, cons::Construct, s::IO, obj, contextkw)
+    bytes = try
+        serialize(cons, obj; contextkw...)
+    catch
+        return fallback()
+    end
+    isempty(bytes) && return 0
+    n = write(s, bytes)
+    n == length(bytes) || error("short write: wrote $n of $(length(bytes)) bytes")
+    n
+end
+
 serialize(type::Type, s::IO, obj; contextkw...) = serialize(Construct(type), s, obj; contextkw...)
 serialize(type::Type, filename::AbstractString, obj; contextkw...) = serialize(Construct(type), filename, obj; contextkw...)
 serialize(type::Type, obj; contextkw...) = serialize(Construct(type), obj; contextkw...)

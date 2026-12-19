@@ -33,11 +33,19 @@ Padded(size::Integer) = Padded(Nothing, size)
 function deserialize(cons::Padded, s::IO; contextkw...)
     start = position(s)
     val = deserialize(cons.subcon, s; contextkw...)
-    stop = position(s)
-    if stop > start + cons.size
-        throw(PaddedError("subcon deserialized $(stop - start) bytes but was only allowed $(cons.size)."))
+    consumed = position(s) - start
+    if consumed > cons.size
+        throw(PaddedError("subcon deserialized $consumed bytes but was only allowed $(cons.size)."))
     end
-    skip(s, cons.size - (stop - start))
+    # Seeking past EOF can succeed. Consume the padding with bounded storage.
+    remaining = cons.size - consumed
+    iszero(remaining) && return val
+    buffer = Vector{UInt8}(undef, min(remaining, 8192))
+    while remaining > 0
+        n = Int(min(remaining, length(buffer)))
+        readbytes!(s, buffer, n) == n || throw(EOFError())
+        remaining -= n
+    end
     val
 end
 function serialize(cons::Padded{T}, s::IO, val::T; contextkw...) where {T}

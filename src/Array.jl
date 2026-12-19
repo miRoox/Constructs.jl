@@ -75,6 +75,12 @@ Defines an array with its size in the header.
 PrefixedArray(size::Union{Type, Construct}, el::Union{Type, Construct}) = PrefixedArray(Construct(size), Construct(el))
 PrefixedArray(::Type{TA}, size::Union{Type, Construct}, el::Union{Type, Construct}) where {TA} = PrefixedArray(TA, Construct(size), Construct(el))
 
+# Once both arguments are constructs, normalization cannot change dispatch.
+PrefixedArray(sizecon::Construct, subcon::Construct) =
+    throw(ArgumentError("expected an integer or tuple of integer dimensions, got $(constructtype(sizecon))"))
+PrefixedArray(::Type{TA}, sizecon::Construct, subcon::Construct) where {TA} =
+    throw(ArgumentError("incompatible array $TA, size $(constructtype(sizecon)) and element $(constructtype(subcon))"))
+
 PrefixedArray(sizecon::Construct{S}, subcon::Construct{T}) where {S<:Integer, T} = PrefixedArray(Vector{T}, sizecon, subcon)
 PrefixedArray(sizecon::Construct{S}, subcon::Construct{T}) where {N, S<:NTuple{N, Integer}, T} = PrefixedArray(Array{T, N}, sizecon, subcon)
 
@@ -114,12 +120,11 @@ function deserialize(array::GreedyVector{T, TSubCon}, s::IO; contextkw...) where
     result = Vector{T}()
     max_iter = convert(UInt, get(contextkw, :max_iter, default_max_iter))
     fallback = 0
-    i = zero(max_iter)
     try
         while !eof(s)
             fallback = position(s)
+            i = length(result) + 1
             push!(result, deserialize(array.subcon, s; with_property(contextkw, i)...))
-            i += 1
             if i > max_iter
                 throw(ExceedMaxIterations("Exceed max iterations $max_iter", max_iter))
             end

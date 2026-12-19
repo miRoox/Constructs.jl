@@ -119,14 +119,16 @@ A false condition skips the value even when the caller supplies one. The record
 constructor still takes an argument for that field.
 
 Mutually exclusive declarations with the same name share one field, positioned
-at its first appearance in the record. Its type includes `Nothing` if any path
+at its first appearance in the record. Its type includes `Nothing` if any returning path
 omits it. Declaring the same name twice on one path raises an error during macro
 expansion. Each branch retains its own wire order. Size estimation sums the
 fields within each branch and takes the union of those estimates, counting an
 omitted branch as zero bytes. A field layout can explicitly reject a tag with
 `throw(ValidationError("unsupported tag"))`. Reading or writing that tag raises
-the error. Only returning alternatives contribute to the field's value type
-and the size estimate.
+the error. A branch that always throws contributes `Union{}` to every field
+type and is excluded from the size estimate. For example, if one branch reads
+`x::UInt8` and the other throws, the record stores `x::UInt8`. Fields before
+the throw are still processed in wire order, even on the rejected path.
 
 ## Hidden fields and derived lengths
 

@@ -68,7 +68,9 @@ true
 
 A prefix producing an `NTuple{N,<:Integer}`, such as a `Sequence` of dimension
 fields, gives an `N`-dimensional array. The optional leading array type is
-`PrefixedArray(TA, size, element)`.
+`PrefixedArray(TA, size, element)`. An invalid prefix type or a mismatch
+between the array's rank, dimensions and element type raises `ArgumentError`
+when constructing the layout.
 
 Dimensions must fit the prefix's integer type when serializing; an out-of-range
 length raises `InexactError`. Deserialization allocates according to the prefix,
@@ -80,6 +82,7 @@ The size estimate is the prefix estimate plus `UnboundedSize(0)`.
 `GreedyVector(element)` repeatedly reads the element layout. It stops at EOF or
 on an exception from an element, and rewinds to the beginning of the failed
 element. It therefore requires an input supporting `position` and `seek`.
+Both reading and writing use one-based indices in the element's property path.
 
 ```jldoctest
 julia> io = IOBuffer(b"\x01\xff\x02\xab\xcc");

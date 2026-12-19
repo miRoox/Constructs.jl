@@ -47,6 +47,7 @@ for n in 1:sequence_subcons_threshold
     desers = map((sub, i) -> :(deserialize(seq.$sub, s; with_property(contextkw, $i)...)), subs, 1:n)
     sers = map((sub, i) -> :(serialize(seq.$sub, s, val[$i]; with_property(contextkw, $i)...)), subs, 1:n)
     szs = map((sub, i) -> :(estimatesize(seq.$sub; with_property(contextkw, $i)...)), subs, 1:n)
+    total_size = n == 1 ? only(szs) : :(+($(szs...)))
     defs = map((sub, i) -> :(default(seq.$sub; with_property(contextkw, $i)...)), subs, 1:n)
     # COV_EXCL_STOP
 
@@ -65,7 +66,7 @@ for n in 1:sequence_subcons_threshold
         function serialize(seq::$seqname{$(ts...)}, s::IO, val::Tuple{$(ts...)}; contextkw...) where {$(ts...)}
             +($(sers...))
         end
-        estimatesize(seq::$seqname; contextkw...) = +($(szs...))
+        estimatesize(seq::$seqname; contextkw...) = $total_size
         default(seq::$seqname; contextkw...) = tuple($(defs...))
     end
 end

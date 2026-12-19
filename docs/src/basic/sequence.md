@@ -20,6 +20,9 @@ true
 julia> estimatesize(layout) == ExactSize(5)
 true
 
+julia> estimatesize(Sequence(UInt16be)) == ExactSize(2)
+true
+
 julia> layout[2] == UInt16be
 true
 ```
@@ -48,8 +51,8 @@ julia> serialize(())
 UInt8[]
 ```
 
-An empty sequence consumes zero bytes. A one-member sequence still returns a
-one-element tuple, rather than the member itself.
+An empty sequence consumes zero bytes. A one-member sequence returns a
+one-element tuple and has the same size estimate as its member.
 
 ## Choosing a composition
 

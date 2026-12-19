@@ -302,3 +302,56 @@ end
     @test_throws "unsupported tag" serialize(io, RejectGroup(0, 0x1234))
     @test position(io) == 5
 end
+
+@testset "Only returning arms contribute record types" begin
+    @construct struct RejectMissing
+        tag::UInt8
+        if this.tag == 1
+            value::UInt16be
+        else
+            ::throw(ValidationError("missing value"))
+        end
+    end
+    @test fieldtypes(RejectMissing) == (UInt8, UInt16)
+    @test estimatesize(RejectMissing) == ExactSize(3)
+    @test deserialize(RejectMissing, b"\x01\x12\x34") === RejectMissing(1, 0x1234)
+    @test_throws ValidationError deserialize(RejectMissing, [0x00])
+    @test_throws ValidationError serialize(RejectMissing(0, 0x1234))
+
+    @construct struct RejectIntermediate
+        tag::UInt8
+        if this.tag == 1
+            value::UInt8
+        elseif this.tag == 2
+            [value]::Const(UInt16be, 0xabcd)
+            ::error("rejected $(this.value)")
+        else
+            ::RaiseError("unsupported tag")
+        end
+    end
+    @test fieldtype(RejectIntermediate, :value) === UInt8
+    @test estimatesize(RejectIntermediate) == ExactSize(2)
+    @test serialize(RejectIntermediate(1, 0x07)) == [0x01, 0x07]
+    io = IOBuffer()
+    @test_throws "rejected 43981" serialize(io, RejectIntermediate(2, 0x07))
+    @test take!(io) == b"\x02\xab\xcd"
+    io = IOBuffer(b"\x02\xab\xcd\xff")
+    @test_throws "rejected 43981" deserialize(RejectIntermediate, io)
+    @test read(io) == [0xff]
+    @test_throws "unsupported tag" serialize(RejectIntermediate(3, 0x07))
+
+    @construct struct RejectOrOmit
+        tag::UInt8
+        if this.tag != 0
+            value::if this.tag == 1
+                UInt8
+            else
+                RaiseError("unsupported value")
+            end
+        end
+    end
+    @test fieldtype(RejectOrOmit, :value) == Union{Nothing, UInt8}
+    @test deserialize(RejectOrOmit, [0x00]).value === nothing
+    @test_throws "unsupported value" serialize(RejectOrOmit(2, 0x01))
+    @test_throws "unsupported value" deserialize(RejectOrOmit, [0x02])
+end
