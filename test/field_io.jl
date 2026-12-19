@@ -87,4 +87,7 @@ end
     @test deserialize(c, stream) == "あ"
     @test deserialize(c, stream) == "あ"
     @test read(stream) == [0xff]
+
+    # EOF without a NUL must still return the text decoded so far.
+    @test deserialize(c, bytes[1:end-1]) == "あ"
 end
