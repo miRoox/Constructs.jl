@@ -42,6 +42,8 @@ jobs:
         with:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
+          # Keep testing x64 Julia via Rosetta on Apple Silicon runners.
+          force-arch: ${{ runner.os == 'macOS' && matrix.arch == 'x64' }}
       - uses: julia-actions/cache@v3
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
