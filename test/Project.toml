@@ -6,3 +6,4 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 [compat]
 # Julia 1.9 needs 0.5.16. Starting with 0.5.17, MacroTools requires Julia 1.10.
 MacroTools = "0.5.16"
+StaticArrays = "1.9.26"
