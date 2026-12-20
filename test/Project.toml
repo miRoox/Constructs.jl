@@ -2,3 +2,8 @@
 MacroTools = "1914dd2f-81c6-5fcd-8719-6d5c9610ff09"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[compat]
+# Julia 1.9 needs 0.5.16. Starting with 0.5.17, MacroTools requires Julia 1.10.
+MacroTools = "0.5.16"
+StaticArrays = "1.9.26"
