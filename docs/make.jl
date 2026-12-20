@@ -15,11 +15,11 @@ end
 
 makedocs(;
     modules=[Constructs],
-    strict=true,
     authors="Yong-an Lu <miroox@outlook.com>",
-    repo="https://github.com/miRoox/Constructs.jl/blob/{commit}{path}#{line}",
+    repo=Documenter.Remotes.GitHub("miRoox", "Constructs.jl"),
     sitename="Constructs.jl",
     format=Documenter.HTML(;
+        edit_link="master",
         prettyurls=get(ENV, "CI", "false") == "true",
         canonical="https://miRoox.github.io/Constructs.jl",
         assets=String[],
