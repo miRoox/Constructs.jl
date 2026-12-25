@@ -34,15 +34,13 @@ function deserialize(cons::Optional, s::IO; contextkw...)
     end
 end
 
-function serialize(cons::Optional{TU, T, TV, TSubCon}, s::IO, v::T; contextkw...) where {TU, TV, T<:TV, TSubCon}
-    serialize_or(() -> 0, cons.subcon, s, v, contextkw)
-end
-
-function serialize(cons::Optional{TU, T, TV, TSubCon}, s::IO, v::T; contextkw...) where {TU, T, TV, TSubCon}
+function serialize(cons::Optional{TU, T, TV}, s::IO, v::Union{T, TV}; contextkw...) where {TU, T, TV}
+    v isa T || return 0
+    if T <: TV
+        return serialize_or(() -> 0, cons.subcon, s, v, contextkw)
+    end
     serialize(cons.subcon, s, v; contextkw...)
 end
-
-serialize(cons::Optional{TU, T, TV, TSubCon}, s::IO, v::TV; contextkw...) where {TU, T, TV, TSubCon} = 0
 
 estimatesize(cons::Optional; contextkw...) = union(estimatesize(cons.subcon; contextkw...), ExactSize(0))
 

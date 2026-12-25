@@ -43,15 +43,19 @@ Order matters: `Try(UInt8, Reply)` always reads the byte as `UInt8`, because the
 first branch already succeeds. The choice is based on success, including
 validation, rather than on consuming the most bytes.
 
-Serialization uses the value's Julia type to select a branch. When the first
-branch's type is a subtype of the second's, it buffers the first branch's output
-and discards it on failure before trying the second. Otherwise, a failure in
-the selected branch propagates.
+Serialization selects the first branch whose declared type accepts the value,
+even when the second is more specific. If the first branch's type is a subtype
+of the second's, serialization buffers the first branch's output and discards
+it on failure before trying the second. Otherwise, a failure in the selected
+branch propagates.
 
 ```jldoctest
 julia> alternatives = Try(Const(0x01), UInt8);
 
 julia> serialize(alternatives, 0x02) == b"\x02"
+true
+
+julia> serialize(Try(Adapter(UInt16le, Integer), UInt8), 0x01) == b"\x01\x00"
 true
 ```
 
@@ -85,11 +89,12 @@ julia> serialize(Optional(UInt16be), 0x0102) == b"\x01\x02"
 true
 ```
 
-When serializing, a value of the element type is written using that construct;
-a value belonging only to the fallback type writes zero bytes. If the element
-type is a subtype of the fallback type (including when both types are equal),
-serialization buffers the element and discards the output if the attempt fails.
-This is a type-based rule, not an equality test against the fallback:
+When serializing, the element takes precedence even if the value also belongs
+to the fallback type. A value belonging only to the fallback type writes zero
+bytes. If the element type is a subtype of the fallback type (including when
+both types are equal), serialization buffers the element and discards the
+output if the attempt fails. Only the types matter, regardless of whether
+the value equals the fallback.
 
 ```jldoctest
 julia> serialize(Optional(UInt8, 0xff), 0xff) == b"\xff"

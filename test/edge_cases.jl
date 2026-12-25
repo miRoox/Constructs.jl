@@ -85,6 +85,32 @@ end
     end
 end
 
+@testset "Overlapping serialization types" begin
+    wide = Adapter(UInt16le, Integer)
+    for layout in (Try(wide, UInt8), Optional(wide, 0xff))
+        @test @inferred(serialize(layout, 0x01)) == [0x01, 0x00]
+        io = IOBuffer()
+        @test @inferred(serialize(layout, io, 0x01)) == 2
+        @test take!(io) == [0x01, 0x00]
+    end
+
+    left = Adapter(UInt16le, Union{UInt8, UInt16})
+    right = Adapter(UInt8, Union{UInt8, Int8})
+    choice = Try(left, right)
+    @test @inferred(serialize(choice, 0x01)) == [0x01, 0x00]
+    @test serialize(choice, 0x0102) == [0x02, 0x01]
+    @test serialize(choice, Int8(3)) == [0x03]
+
+    # Only a declared subtype relationship makes the first write recoverable.
+    @test serialize(Try(Const(0x02), wide), 0x01) == [0x01, 0x00]
+    bad = Padded(wide, 1)
+    for layout in (Try(bad, UInt8), Optional(bad, 0xff), Try(Padded(left, 1), right))
+        io = IOBuffer()
+        @test_throws PaddedError serialize(layout, io, 0x01)
+        @test take!(io) == [0x01, 0x00]
+    end
+end
+
 struct PartialOutput <: IO end
 Base.write(::PartialOutput, bytes::Vector{UInt8}) = length(bytes) - 1
 
