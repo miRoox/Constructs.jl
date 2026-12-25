@@ -46,18 +46,14 @@ function deserialize(cons::Try2, s::IO; contextkw...)
     end
 end
 
-function serialize(cons::Try2{TU, T1, T2, TSubCon1, TSubCon2}, s::IO, v::T1; contextkw...) where {TU, T2, T1<:T2, TSubCon1, TSubCon2}
-    serialize_or(cons.subcon1, s, v, contextkw) do
-        serialize(cons.subcon2, s, v; contextkw...)
+function serialize(cons::Try2{TU, T1, T2}, s::IO, v::Union{T1, T2}; contextkw...) where {TU, T1, T2}
+    v isa T1 || return serialize(cons.subcon2, s, v; contextkw...)
+    if T1 <: T2
+        return serialize_or(cons.subcon1, s, v, contextkw) do
+            serialize(cons.subcon2, s, v; contextkw...)
+        end
     end
-end
-
-function serialize(cons::Try2{TU, T1, T2, TSubCon1, TSubCon2}, s::IO, v::T1; contextkw...) where {TU, T1, T2, TSubCon1, TSubCon2}
     serialize(cons.subcon1, s, v; contextkw...)
-end
-
-function serialize(cons::Try2{TU, T1, T2, TSubCon1, TSubCon2}, s::IO, v::T2; contextkw...) where {TU, T1, T2, TSubCon1, TSubCon2}
-    serialize(cons.subcon2, s, v; contextkw...)
 end
 
 estimatesize(cons::Try2; contextkw...) = union(estimatesize(cons.subcon1; contextkw...), estimatesize(cons.subcon2; contextkw...))
