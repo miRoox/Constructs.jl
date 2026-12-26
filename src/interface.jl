@@ -64,17 +64,23 @@ Otherwise it requests the construct's [`default`](@ref) value.
 """
 function serialize end
 
-# A combinator's common result type can be wider than its input branches.
-serializationtype(cons::Construct) = constructtype(cons)
-isplaceholder(cons, obj) = obj isa UndefProperty && !(obj isa serializationtype(cons))
+# Only UndefProperty needs to look through widened result types. Ordinary
+# values keep the declared branch types for dispatch and error recovery.
+branchtype(::Construct{T}, obj) where {T} = T
+isplaceholder(cons, obj) = obj isa UndefProperty && !(obj isa branchtype(cons, obj))
+
+function resolved_default(cons, s, obj, contextkw)
+    value = default(cons; contextkw...)
+    # Never look up a default again for another unresolved placeholder.
+    isplaceholder(cons, value) && throw(MethodError(serialize, (NamedTuple(contextkw), cons, s, obj)))
+    value
+end
 
 function serialize(cons::Construct{T}, s::IO, obj::U; contextkw...) where {T, U}
     # Keep placeholder handling in the fallback. A separate UndefProperty
     # signature would compete with every typed serializer that accepts it.
     if isplaceholder(cons, obj)
-        value = default(cons; contextkw...)
-        # Never look up a default again for another unresolved placeholder.
-        isplaceholder(cons, value) || return serialize(cons, s, value; contextkw...)
+        return serialize(cons, s, resolved_default(cons, s, obj, contextkw); contextkw...)
     elseif !(U <: T)
         return serialize(cons, s, convert(T, obj); contextkw...)
     end

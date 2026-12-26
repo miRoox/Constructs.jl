@@ -46,11 +46,19 @@ function deserialize(cons::Try2, s::IO; contextkw...)
     end
 end
 
-serializationtype(::Try2{TU, T1, T2}) where {TU, T1, T2} = Union{T1, T2}
+branchtype(cons::Try2, v::UndefProperty) = Union{branchtype(cons.subcon1, v), branchtype(cons.subcon2, v)}
 
-function serialize(cons::Try2{TU, T1, T2}, s::IO, v::Union{T1, T2}; contextkw...) where {TU, T1, T2}
-    v isa T1 || return serialize(cons.subcon2, s, v; contextkw...)
-    if T1 <: T2
+function serialize(cons::Try2{TU, T1, T2}, s::IO, obj::Union{T1, T2}; contextkw...) where {TU, T1, T2}
+    v = isplaceholder(cons, obj) ? resolved_default(cons, s, obj, contextkw) : obj
+    serialize_choice(cons, s, v, contextkw)
+end
+
+# Specialize on the resolved value so Julia 1.10 can infer the stream result
+# even when default(cons) can return several different types.
+function serialize_choice(cons::Try2, s, v, contextkw)
+    first = branchtype(cons.subcon1, v)
+    v isa first || return serialize(cons.subcon2, s, v; contextkw...)
+    if first <: branchtype(cons.subcon2, v)
         return serialize_or(cons.subcon1, s, v, contextkw) do
             serialize(cons.subcon2, s, v; contextkw...)
         end

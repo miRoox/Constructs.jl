@@ -168,6 +168,33 @@ end
     end
 end
 
+@testset "UndefProperty in widened nested choices" begin
+    u = UndefProperty{UInt8}()
+    choice = Try{Any}(Const(0x02), UInt16le, UInt32le)
+    io = IOBuffer()
+    @test @inferred(serialize(choice, io, u)) == 1
+    @test take!(io) == [0x02]
+    @test deserialize(choice, serialize(choice, u)) === 0x02
+    calls = Ref(0)
+    invalid = Try{Any}(InvalidDefault(), UInt16le, UInt32le)
+    @test_throws MethodError serialize(invalid, io, u; calls, replacement=u)
+    @test calls[] == 1
+    @test isempty(take!(io))
+
+    # An inner Any result alone cannot accept the placeholder as data.
+    inner = Optional{Any}(UInt16le, 0x1111)
+    @test @inferred(serialize(Try(Const(0x02), inner), u)) == [0x02]
+    @test serialize(Optional(inner, 0x2222), u) == [0x22, 0x22]
+    @test isempty(serialize(Optional(choice, u), u))
+    @test isempty(serialize(Try(inner, Singleton(u)), u))
+    accepted = Try{Any}(Const(0x02), UInt16le, Padded(Singleton(u), 3))
+    @test @inferred(serialize(accepted, u)) == [0x00, 0x00, 0x00]
+
+    # Widening still allows an ordinary value to recover in the tail.
+    bad = Padded(Adapter(UInt16le, Integer), 1)
+    @test serialize(Try{Any}(bad, UInt8, UInt16le), 0x01) == [0x01]
+end
+
 @testset "Speculative serialization" begin
     bad = Padded(UInt16le, 1) # writes both bytes before throwing
     small = Adapter(UInt8, UInt16)
