@@ -58,19 +58,33 @@ deserialize(t::Type, bytes::AbstractVector{UInt8}; contextkw...) = deserialize(C
     serialize(s::IO, obj; contextkw...)
 
 Serialize an object into a stream.
+
+An [`UndefProperty`](@ref) is data when a construct's serializer accepts it.
+Otherwise it requests the construct's [`default`](@ref) value.
 """
 function serialize end
 
-function serialize(cons::Construct{T}, s::IO, obj::U; contextkw...) where {T, U}
-    if !(U <: T)
-        serialize(cons, s, convert(T, obj); contextkw...)
-    else # avoid infinity recursive calls
-        throw(MethodError(serialize, (NamedTuple(contextkw), cons, s, obj)))
-    end
+# Only UndefProperty needs to look through widened result types. Ordinary
+# values keep the declared branch types for dispatch and error recovery.
+branchtype(::Construct{T}, obj) where {T} = T
+isplaceholder(cons, obj) = obj isa UndefProperty && !(obj isa branchtype(cons, obj))
+
+function resolved_default(cons, s, obj, contextkw)
+    value = default(cons; contextkw...)
+    # Never look up a default again for another unresolved placeholder.
+    isplaceholder(cons, value) && throw(MethodError(serialize, (NamedTuple(contextkw), cons, s, obj)))
+    value
 end
 
-function serialize(cons::Construct, s::IO, ::UndefProperty; contextkw...)
-    serialize(cons, s, default(cons; contextkw...); contextkw...)
+function serialize(cons::Construct{T}, s::IO, obj::U; contextkw...) where {T, U}
+    # Keep placeholder handling in the fallback. A separate UndefProperty
+    # signature would compete with every typed serializer that accepts it.
+    if isplaceholder(cons, obj)
+        return serialize(cons, s, resolved_default(cons, s, obj, contextkw); contextkw...)
+    elseif !(U <: T)
+        return serialize(cons, s, convert(T, obj); contextkw...)
+    end
+    throw(MethodError(serialize, (NamedTuple(contextkw), cons, s, obj)))
 end
 
 """

@@ -34,9 +34,13 @@ function deserialize(cons::Optional, s::IO; contextkw...)
     end
 end
 
-function serialize(cons::Optional{TU, T, TV}, s::IO, v::Union{T, TV}; contextkw...) where {TU, T, TV}
-    v isa T || return 0
-    if T <: TV
+branchtype(cons::Optional{TU, T, TV}, v::UndefProperty) where {TU, T, TV} = Union{branchtype(cons.subcon, v), TV}
+
+function serialize(cons::Optional{TU, T, TV}, s::IO, obj::Union{T, TV}; contextkw...) where {TU, T, TV}
+    v = isplaceholder(cons, obj) ? resolved_default(cons, s, obj, contextkw) : obj
+    element = branchtype(cons.subcon, v)
+    v isa element || return 0
+    if element <: TV
         return serialize_or(() -> 0, cons.subcon, s, v, contextkw)
     end
     serialize(cons.subcon, s, v; contextkw...)

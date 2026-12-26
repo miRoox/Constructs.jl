@@ -224,8 +224,10 @@ julia> ready.count == 2
 true
 ```
 
-Do not treat `UndefProperty` as a normal field value. For example, a length
-expression cannot use a later field that has not yet been read. Containers are
+An uninitialized property cannot supply a field value. For example, a length
+expression cannot use a later field that has not yet been read. A layout can
+also explicitly accept `UndefProperty` as data, as described in
+[Size estimates and defaults](@ref). Containers are
 intended for inspection and generated processing; direct assignment through
 `container.field = value` is not part of their public interface.
 
