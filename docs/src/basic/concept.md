@@ -123,3 +123,26 @@ bounds; [`UnboundedUpper`](@ref) represents an infinite upper bound.
 serialization. For example, `Const` supplies its constant, `Optional` supplies
 its fallback, and numbers default to zero. Not every construct has a default;
 this matters when omitting fields with `@construct`.
+
+When a serializer accepts an [`UndefProperty`](@ref) as input, it handles that
+value as data. Otherwise the placeholder requests the construct's default.
+For `Try` and `Optional`, the branch types determine which values are accepted,
+even when the common result type is wider.
+
+```jldoctest
+julia> u = UndefProperty{UInt8}();
+
+julia> serialize(Optional(UInt8, 0xff), u) == b"\xff"
+true
+
+julia> serialize(Optional(UInt8, u), u)
+UInt8[]
+
+julia> layout = Try(JuliaSerializer(typeof(u)), UInt8);
+
+julia> deserialize(layout, serialize(layout, u)) === u
+true
+```
+
+If the default is itself an `UndefProperty`, the serializer must accept it as
+data. An unresolved placeholder raises `MethodError` after one default lookup.

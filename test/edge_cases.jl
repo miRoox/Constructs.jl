@@ -114,6 +114,60 @@ end
 struct PartialOutput <: IO end
 Base.write(::PartialOutput, bytes::Vector{UInt8}) = length(bytes) - 1
 
+struct InvalidDefault <: Construct{UInt8} end
+function Constructs.default(::InvalidDefault; calls, replacement, kw...)
+    calls[] += 1
+    calls[] == 1 || error("repeated default lookup")
+    replacement
+end
+
+@testset "UndefProperty as data or placeholder" begin
+    u = UndefProperty{UInt8}()
+    optional = Optional(UInt8, u)
+    io = IOBuffer()
+    @test @inferred(serialize(optional, io, u)) === 0
+    @test isempty(take!(io))
+    @test isempty(@inferred serialize(optional, u))
+
+    serializer = JuliaSerializer(typeof(u))
+    for layout in (serializer, Try(serializer, UInt8), JuliaSerializer(), Try(JuliaSerializer(), Singleton(u)))
+        @test @inferred(serialize(layout, io, u)) === nothing
+        bytes = take!(io)
+        @test @inferred(serialize(layout, u)) == bytes
+        @test deserialize(layout, bytes) === u
+    end
+    @test @inferred(serialize(Try(UInt8, serializer), u)) == serialize(serializer, u)
+
+    # An explicit common type can include placeholders outside both branches.
+    @test @inferred(serialize(Optional{Any}(UInt8, 0xff), u)) == [0xff]
+    @test @inferred(serialize(Try{Any}(Const(0x02), UInt16le), u)) == [0x02]
+    @test isempty(@inferred serialize(optional, UndefProperty()))
+    @test @inferred(serialize(Try(serializer, UInt8), UndefProperty())) == serialize(serializer, u)
+
+    for replacement in (u, UndefProperty())
+        calls = Ref(0)
+        @test_throws MethodError serialize(InvalidDefault(), io, u; calls, replacement)
+        @test calls[] == 1
+        @test isempty(take!(io))
+    end
+
+    # The same branch priority and recovery rules apply to accepted placeholders.
+    padded = Padded(Const(Singleton(u), u), 1)
+    nested = Sequence(Optional(Try(padded, UInt8), u), UInt8)
+    @test @inferred(serialize(nested, (u, 0xff))) == [0x00, 0xff]
+    @test deserialize(nested, [0x00, 0xff]) === (u, 0xff)
+    bad = Padded(padded, 0)
+    @test serialize(Try(bad, padded), u) == [0x00]
+    @test isempty(serialize(Optional(bad, u), u))
+    @test_throws "short write" serialize(Try(padded, padded), PartialOutput(), u)
+
+    wide = Padded(Optional(padded), 0)
+    for layout in (Try(bad, UInt8), Try(wide, padded), Optional(wide, u))
+        @test_throws PaddedError serialize(layout, io, u)
+        @test take!(io) == [0x00]
+    end
+end
+
 @testset "Speculative serialization" begin
     bad = Padded(UInt16le, 1) # writes both bytes before throwing
     small = Adapter(UInt8, UInt16)

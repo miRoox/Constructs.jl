@@ -22,6 +22,19 @@ using Test
     @test_throws ValidationError deserialize(RepeatedMarker, [0x01, 0x00])
 end
 
+@testset "Hidden fields with UndefProperty defaults" begin
+    @construct struct HiddenPlaceholder
+        [marker]::Optional(Const(0x01), UndefProperty{UInt8}())
+        value::Validator(UInt8, v -> this.marker === UndefProperty{UInt8}())
+        ::Try(Padded(Singleton(UndefProperty{UInt8}()), 1), UInt8)
+    end
+
+    packet = HiddenPlaceholder(0xab)
+    @test @inferred(serialize(packet)) == [0xab, 0x00]
+    @test deserialize(HiddenPlaceholder, [0xab, 0x00]) === packet
+    @test_throws ValidationError deserialize(HiddenPlaceholder, [0x01, 0xab, 0x00])
+end
+
 @testset "Overwrite in dependent layouts" begin
     @construct struct OverwrittenTag
         tag::Overwrite(UInt8, 0x01)

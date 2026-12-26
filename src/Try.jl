@@ -46,6 +46,8 @@ function deserialize(cons::Try2, s::IO; contextkw...)
     end
 end
 
+serializationtype(::Try2{TU, T1, T2}) where {TU, T1, T2} = Union{T1, T2}
+
 function serialize(cons::Try2{TU, T1, T2}, s::IO, v::Union{T1, T2}; contextkw...) where {TU, T1, T2}
     v isa T1 || return serialize(cons.subcon2, s, v; contextkw...)
     if T1 <: T2

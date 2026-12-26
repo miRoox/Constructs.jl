@@ -34,6 +34,8 @@ function deserialize(cons::Optional, s::IO; contextkw...)
     end
 end
 
+serializationtype(::Optional{TU, T, TV}) where {TU, T, TV} = Union{T, TV}
+
 function serialize(cons::Optional{TU, T, TV}, s::IO, v::Union{T, TV}; contextkw...) where {TU, T, TV}
     v isa T || return 0
     if T <: TV
